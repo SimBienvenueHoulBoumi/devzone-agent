@@ -1,0 +1,132 @@
+# Manifeste d'installation de l'agent devzone (phase 1).
+#
+# Prérequis : le Secret devzone-agent doit exister AVANT l'application de ce
+# fichier, avec le jeton d'enregistrement obtenu dans la console :
+#   kubectl -n devzone-agent create secret generic devzone-agent \
+#     --from-literal=registrationToken=<jeton>
+# Le Secret n'est pas défini ici : un apply le remplacerait et effacerait
+# l'identité (agentToken) rangée par l'agent.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: devzone-agent
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devzone-agent
+  namespace: devzone-agent
+automountServiceAccountToken: true
+---
+# Lecture seule sur le cluster : nœuds et /version (moindre privilège, phase 1).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: devzone-agent
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - nonResourceURLs: ["/version"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: devzone-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: devzone-agent
+subjects:
+  - kind: ServiceAccount
+    name: devzone-agent
+    namespace: devzone-agent
+---
+# Écriture limitée au seul Secret de l'agent (rangement de l'identité).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: devzone-agent
+  namespace: devzone-agent
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["devzone-agent"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: devzone-agent
+  namespace: devzone-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: devzone-agent
+subjects:
+  - kind: ServiceAccount
+    name: devzone-agent
+    namespace: devzone-agent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devzone-agent
+  namespace: devzone-agent
+  labels:
+    app.kubernetes.io/name: devzone-agent
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: devzone-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: devzone-agent
+    spec:
+      serviceAccountName: devzone-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          # Remplacer <version> par le tag publié (ex. v0.1.0) ; le digest
+          # (image@sha256:…) est à figer à chaque release.
+          image: ghcr.io/simbienvenuehoulboumi/devzone-agent:<version>
+          imagePullPolicy: IfNotPresent
+          env:
+            # URL de la plateforme (connexion sortante, TLS).
+            - name: PLATFORM_URL
+              value: "https://devzone.internal"
+            - name: SECRET_NAME
+              value: devzone-agent
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Présent seulement avant le premier enregistrement ; optionnel,
+            # car l'agent efface cette clé du Secret une fois enregistré.
+            - name: REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: devzone-agent
+                  key: registrationToken
+                  optional: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
