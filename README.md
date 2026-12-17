@@ -49,9 +49,10 @@ avec le même jeton échouerait aussi.
 
 3. Vérifier dans la console : le cluster passe à « Connecté ».
 
-Si la plateforme utilise une autorité de certification locale, monter le
-certificat dans le pod et définir `CA_FILE` vers ce fichier PEM. Il s'ajoute aux
-racines système. Il n'est pas configuré par défaut.
+Si la plateforme utilise une autorité de certification locale, la ConfigMap
+`devzone-ca` (clé `devzone-ca.crt`, créée par `devzonectl agent install`) est montée
+en lecture seule sous `/etc/devzone-ca` et `CA_FILE` pointe vers ce fichier ; il
+s'ajoute aux racines système, et son absence n'est pas une erreur.
 
 ### Variables d'environnement
 
