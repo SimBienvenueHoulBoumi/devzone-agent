@@ -5,6 +5,13 @@ include:
 
 stages: [test]
 
+# Relance automatique d'un job tombé pour une raison d'infrastructure (quota du namespace des jobs
+# momentanément plein pendant qu'un pod se termine, runner indisponible) ; jamais sur un échec du code.
+default:
+  retry:
+    max: 2
+    when: [runner_system_failure, stuck_or_timeout_failure, scheduler_failure]
+
 # Un seul pipeline par changement : MR ou branche, jamais les deux.
 workflow:
   rules:
@@ -50,3 +57,9 @@ repowarden:
   image: golang:1.26.2
   variables:
     REPOWARDEN_STRICT: "true"
+    # Même version que l'include ci-dessus (le modèle clone sinon la branche flottante v4)
+    REPOWARDEN_REF: v4.19.3
+  # Le mode strict exige actionlint pour vérifier .github/workflows (même version que la CI GitHub)
+  before_script:
+    - go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+    - export PATH="$(go env GOPATH)/bin:$PATH"
