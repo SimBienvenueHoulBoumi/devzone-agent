@@ -1,65 +1,24 @@
-# Pipeline GitLab pour le runner Kubernetes devzone (jobs sans tag).
-# Modèle repowarden épinglé : mêmes contrôles que les hooks, en CI.
+# CI GitLab : modèles partagés devzone-ci-templates (version figée) ; remplacent totalement GitHub Actions
+# (tests, contrôles repowarden, image, versions develop → main, tickets). GitHub ne sert que de sauvegarde.
 include:
-  - remote: https://raw.githubusercontent.com/simdevWarden/repowarden/b23ac03e4ca297fe5f1d3b00f42485f08bf577bf/templates/gitlab/repowarden.gitlab-ci.yml
-
-stages: [test]
-
-# Relance automatique d'un job tombé pour une raison d'infrastructure (quota du namespace des jobs
-# momentanément plein pendant qu'un pod se termine, runner indisponible) ; jamais sur un échec du code.
-default:
-  retry:
-    max: 2
-    when: [runner_system_failure, stuck_or_timeout_failure, scheduler_failure]
-
-# Un seul pipeline par changement : MR ou branche, jamais les deux.
-workflow:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
-      when: never
-    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
-    - when: never
+  - project: devzone/devzone-ci-templates
+    ref: v1.0.2
+    file:
+      - templates/workflow.yml
+      - templates/go.yml
+      - templates/repowarden.yml
+      - templates/release.yml
+      - templates/tickets.yml
+      - templates/ko.yml
 
 variables:
-  # Le cache du runner ne persiste que les chemins sous $CI_PROJECT_DIR.
-  GOPATH: "$CI_PROJECT_DIR/.go"
-  GOMODCACHE: "$CI_PROJECT_DIR/.go/pkg/mod"
-  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
-
-cache:
-  key:
-    prefix: "$CI_PROJECT_PATH_SLUG"
-    files:
-      - go.sum
-  paths:
-    - .go/pkg/mod
-    - .cache/go-build
+  KO_IMPORT_PATH: ./cmd/agent
 
 test:
-  stage: test
-  # golang:1.26.2 (Debian, non alpine) fournit bash, git, curl et gcc pour -race.
-  image: golang:1.26.2
   variables:
     CGO_ENABLED: "1"
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
   script:
-    # Repris de .github/workflows/ci.yml ; le build d'image ko est ignoré
-    # (pas de registre ni de privilège sur ce runner).
+    - test -z "$(gofmt -l .)" || { gofmt -l .; echo "fichiers non formatés (gofmt)"; exit 1; }
     - go vet ./...
     - go test -count=1 ./...
     - go test -race -count=1 ./...
-
-repowarden:
-  # Le job du modèle a besoin de bash, git et curl en plus de Go.
-  image: golang:1.26.2
-  variables:
-    REPOWARDEN_STRICT: "true"
-    # Même version que l'include ci-dessus (le modèle clone sinon la branche flottante v4)
-    REPOWARDEN_REF: v4.19.3
-  # Le mode strict exige actionlint pour vérifier .github/workflows (même version que la CI GitHub)
-  before_script:
-    - go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-    - export PATH="$(go env GOPATH)/bin:$PATH"
