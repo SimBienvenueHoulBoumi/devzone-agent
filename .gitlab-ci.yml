@@ -59,7 +59,3 @@ repowarden:
     REPOWARDEN_STRICT: "true"
     # Même version que l'include ci-dessus (le modèle clone sinon la branche flottante v4)
     REPOWARDEN_REF: v4.19.3
-  # Le mode strict exige actionlint pour vérifier .github/workflows (même version que la CI GitHub)
-  before_script:
-    - go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-    - export PATH="$(go env GOPATH)/bin:$PATH"
