@@ -31,6 +31,9 @@ jobs:
       mode: tag
       integration-branch: develop
       main-branch: main
+      # Préversion vX.Y.Z-next.N à chaque merge sur develop : la PR de livraison
+      # passe le contrôle « livraison » sans attendre la préversion du soir
+      preversion-on-push: true
       delivery-schedule: "0 7 * * 5" # même cron que la fenêtre ci-dessus
 
   tickets:
