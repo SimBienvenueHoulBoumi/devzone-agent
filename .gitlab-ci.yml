@@ -2,7 +2,7 @@
 # (tests, contrôles repowarden, image, versions develop → main, tickets). GitHub ne sert que de sauvegarde.
 include:
   - project: devzone/devzone-ci-templates
-    ref: v1.0.1
+    ref: v1.0.2
     file:
       - templates/workflow.yml
       - templates/go.yml
