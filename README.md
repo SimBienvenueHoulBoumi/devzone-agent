@@ -190,9 +190,9 @@ make lint   # gofmt -l doit être vide, puis go vet
 ```
 
 Le nouveau code est en Go ; ses identifiants, commentaires et messages sont en
-anglais. La documentation (ce README) reste en français. La CI
-(`.gitlab-ci.yml`) vérifie le formatage, `vet`, les tests et la course, puis
-construit l'image avec ko.
+anglais. La documentation (ce README) reste en français. Avant chaque push,
+`.repowarden/pre-push` (lancé par le hook de repowarden) vérifie le formatage,
+`vet`, les tests et la course sur le commit poussé.
 
 ## Image et releases
 
@@ -203,8 +203,8 @@ construit l'image avec ko.
   attestation de provenance est produite. Ce paquet est créé par le workflow,
   donc relié au dépôt (droit d'écriture du `GITHUB_TOKEN`) ; l'ancien paquet
   `ghcr.io/simbienvenuehoulboumi/devzone-agent`, poussé à la main et relié à
-  aucun dépôt, garde seulement `v0.1.0`. La CI GitLab construit l'image sans
-  la pousser : les clusters distants tirent cette image publique.
+  aucun dépôt, garde seulement `v0.1.0`. Les clusters distants tirent cette
+  image publique.
 - Republier l'image d'un tag existant (par exemple un tag posé avant ce
   workflow) : `gh workflow run image.yml -f tag=vX.Y.Z`.
 - La visibilité publique du paquet se règle une fois, dans les réglages du

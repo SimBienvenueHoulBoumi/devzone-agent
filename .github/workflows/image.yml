@@ -1,6 +1,6 @@
-# Agent image: built and pushed to ghcr.io for each vX.Y.Z tag. CI otherwise
-# runs on GitLab (devzone-ci-templates), whose build-image job never pushes;
-# remote clusters pull this public image (devzonectl agent install).
+# Agent image: built and pushed to ghcr.io for each vX.Y.Z tag. Tests run
+# before each push (.repowarden/pre-push); remote clusters pull this public
+# image (devzonectl agent install).
 # workflow_dispatch republishes an existing tag, e.g. one tagged before this
 # workflow existed (its commit holds no workflow to trigger).
 name: image
