@@ -1,0 +1,24 @@
+# CI GitLab : modèles partagés devzone-ci-templates (version figée) ; remplacent totalement GitHub Actions
+# (tests, contrôles repowarden, image, versions develop → main, tickets). GitHub ne sert que de sauvegarde.
+include:
+  - project: devzone/devzone-ci-templates
+    ref: v1.0.2
+    file:
+      - templates/workflow.yml
+      - templates/go.yml
+      - templates/repowarden.yml
+      - templates/release.yml
+      - templates/tickets.yml
+      - templates/ko.yml
+
+variables:
+  KO_IMPORT_PATH: ./cmd/agent
+
+test:
+  variables:
+    CGO_ENABLED: "1"
+  script:
+    - test -z "$(gofmt -l .)" || { gofmt -l .; echo "fichiers non formatés (gofmt)"; exit 1; }
+    - go vet ./...
+    - go test -count=1 ./...
+    - go test -race -count=1 ./...

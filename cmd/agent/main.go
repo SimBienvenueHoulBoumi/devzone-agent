@@ -1,5 +1,5 @@
-// Command agent est l'agent devzone : installé dans le cluster du client, il
-// s'enregistre auprès de la plateforme puis maintient une liaison sortante.
+// Command agent is the devzone agent: installed in the customer's cluster, it
+// registers with the platform then maintains an outgoing link.
 package main
 
 import (
@@ -17,12 +17,13 @@ import (
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/cluster"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/config"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/link"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/platform"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/register"
 )
 
-// version est renseignée à la compilation (ko : -X main.version=<tag>).
+// version is set at build time (ko: -X main.version=<tag>).
 var version = "dev"
 
 const (
@@ -34,14 +35,14 @@ func main() {
 	os.Exit(runMain())
 }
 
-// runMain sépare la sortie du processus (os.Exit ignore les defers).
+// runMain separates process exit from defers (os.Exit ignores defers).
 func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(ctx, logger); err != nil && !errors.Is(err, context.Canceled) {
-		logger.Error("arrêt de l'agent", "err", err)
+		logger.Error("agent stopped", "err", err)
 		return 1
 	}
 	return 0
@@ -58,13 +59,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	restCfg, err := rest.InClusterConfig()
 	if err != nil {
-		return fmt.Errorf("configuration in-cluster : %w", err)
+		return fmt.Errorf("in-cluster configuration: %w", err)
 	}
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
-		return fmt.Errorf("client Kubernetes : %w", err)
+		return fmt.Errorf("Kubernetes client: %w", err)
 	}
 	collector := cluster.NewCollector(clientset)
+	inventoryCollector := inventory.NewCollector(clientset).WithLogger(logger)
 
 	reg := &register.Registrar{
 		Secrets:      clientset.CoreV1().Secrets(cfg.PodNamespace),
@@ -75,18 +77,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		AgentVersion: version,
 		Logger:       logger,
 	}
-	agentToken, err := ensureRegistered(ctx, reg, cfg.RegistrationToken, logger)
+	identity, err := ensureRegistered(ctx, reg, cfg.RegistrationToken, logger)
 	if err != nil {
 		return err
 	}
+	if identity.SigningPublicKey == "" {
+		logger.Warn("signing public key missing from Secret: instructions will be refused")
+	}
 
 	l, err := link.New(link.Config{
-		PlatformURL:  cfg.PlatformURL,
-		Token:        agentToken,
-		AgentVersion: version,
-		HTTP:         httpClient,
-		Collector:    collector,
-		Logger:       logger,
+		PlatformURL:        cfg.PlatformURL,
+		Token:              identity.AgentToken,
+		AgentVersion:       version,
+		HTTP:               httpClient,
+		Collector:          collector,
+		InventoryCollector: inventoryCollector,
+		SigningPublicKey:   identity.SigningPublicKey,
+		Logger:             logger,
 	})
 	if err != nil {
 		return err
@@ -94,22 +101,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	return l.Run(ctx)
 }
 
-// ensureRegistered réessaie l'enregistrement en cas d'erreur transitoire (réseau,
-// Secret injoignable). Un refus (401) ou l'absence de jeton est définitif.
-func ensureRegistered(ctx context.Context, reg *register.Registrar, token string, logger *slog.Logger) (string, error) {
+// ensureRegistered retries registration on transient errors (network,
+// unreachable Secret). A refusal (401), a missing token or an invalid signing
+// key is permanent.
+func ensureRegistered(ctx context.Context, reg *register.Registrar, token string, logger *slog.Logger) (register.Identity, error) {
 	delay := retryInitial
 	for {
-		agentToken, err := reg.Ensure(ctx, token)
+		identity, err := reg.EnsureIdentity(ctx, token)
 		if err == nil {
-			return agentToken, nil
+			return identity, nil
 		}
-		if errors.Is(err, register.ErrRejected) || errors.Is(err, register.ErrNoRegistrationToken) {
-			return "", err
+		if errors.Is(err, register.ErrRejected) || errors.Is(err, register.ErrNoRegistrationToken) || errors.Is(err, register.ErrInvalidSigningKey) {
+			return register.Identity{}, err
 		}
-		logger.Warn("enregistrement en échec, nouvel essai", "delai", delay.String(), "err", err)
+		logger.Warn("registration failed, retrying", "delay", delay.String(), "err", err)
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return register.Identity{}, ctx.Err()
 		case <-time.After(delay):
 		}
 		delay = min(2*delay, retryMax)

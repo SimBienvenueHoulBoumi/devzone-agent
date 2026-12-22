@@ -1,4 +1,4 @@
-# Manifeste d'installation de l'agent devzone (phase 1).
+# Manifeste d'installation de l'agent devzone (phase 2 : audit).
 #
 # Prérequis : le Secret devzone-agent doit exister AVANT l'application de ce
 # fichier, avec le jeton d'enregistrement obtenu dans la console :
@@ -18,14 +18,25 @@ metadata:
   namespace: devzone-agent
 automountServiceAccountToken: true
 ---
-# Lecture seule sur le cluster : nœuds et /version (moindre privilège, phase 1).
+# Lecture seule minimale du cluster : nœuds et /version, plus les ressources
+# de l'inventaire d'audit (namespaces, pods, déploiements, ingresses,
+# événements) et les métriques metrics-server (phase 2).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: devzone-agent
 rules:
   - apiGroups: [""]
-    resources: ["nodes"]
+    resources: ["nodes", "namespaces", "pods", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
     verbs: ["get", "list"]
   - nonResourceURLs: ["/version"]
     verbs: ["get"]
@@ -111,6 +122,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # Autorité locale (ConfigMap devzone-ca, optionnelle). Absente, le
+            # fichier n'existe pas et les racines système suffisent.
+            - name: CA_FILE
+              value: /etc/devzone-ca/devzone-ca.crt
             # Présent seulement avant le premier enregistrement ; optionnel,
             # car l'agent efface cette clé du Secret une fois enregistré.
             - name: REGISTRATION_TOKEN
@@ -130,3 +145,14 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: devzone-ca
+              mountPath: /etc/devzone-ca
+              readOnly: true
+      volumes:
+        # ConfigMap créée par « devzonectl agent install » ; optionnelle, car un
+        # cluster dont la plateforme a un certificat public n'en a pas besoin.
+        - name: devzone-ca
+          configMap:
+            name: devzone-ca
+            optional: true

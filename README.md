@@ -2,10 +2,11 @@
 
 Agent devzone, installé dans le cluster du client. Il se connecte à la
 plateforme par une **connexion sortante** (TLS) pour remonter l'état du cluster
-(version de Kubernetes, nœuds prêts). Le cluster n'ouvre aucun port vers
-l'extérieur.
+(version de Kubernetes, nœuds prêts) et répondre aux **instructions signées**
+d'audit. Le cluster n'ouvre aucun port vers l'extérieur.
 
-Ce dépôt couvre la **phase 1** : enregistrement et liaison. L'audit et les
+Ce dépôt couvre les **phases 1 et 2** : enregistrement, liaison, vérification
+Ed25519 des instructions et collecte de l'inventaire brut pour l'audit. Les
 déploiements GitOps viendront dans les phases suivantes.
 
 ## Fonctionnement
@@ -13,19 +14,115 @@ déploiements GitOps viendront dans les phases suivantes.
 1. **Enregistrement** : au démarrage, si le Secret `devzone-agent` ne contient
    pas encore `agentToken`, l'agent envoie le jeton d'enregistrement (obtenu
    dans la console, valable une heure, à usage unique) à
-   `POST /api/agents/register`. La plateforme répond `clusterId` et
-   `agentToken`. L'agent range ces deux valeurs dans le Secret et efface
-   `registrationToken` dans le même `Update`.
+   `POST /api/agents/register`. La plateforme répond `clusterId`, `agentToken`
+   et `signingPublicKey` (clé publique Ed25519, base64url). L'agent range ces
+   trois valeurs dans le Secret et efface `registrationToken` dans le même
+   `Update`. Une réponse sans clé publique valide est refusée.
 2. **Liaison** : l'agent ouvre un WebSocket sortant vers `/api/agents/connect`,
    avec `Authorization: Bearer <agentToken>`, et envoie un battement toutes les
    15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`). En cas de coupure, il
    se reconnecte avec un délai croissant : 1 s, 2 s, 4 s… plafonné à 60 s. Le
    délai repart de 1 s après une session réussie.
-3. **Journaux** : JSON sur la sortie standard. Aucun jeton n'y figure.
+3. **Instructions signées** : la plateforme peut envoyer
+   `{"type":"instruction", "id", "action":"inventory", "nonce", "issuedAt",
+   "expiresAt", "signature"}`. L'agent vérifie la signature Ed25519 sur
+   `id\naction\nnonce\nissuedAt\nexpiresAt` (un saut de ligne entre chaque
+   champ, dates RFC 3339), refuse une action hors liste fermée, une validité
+   supérieure à 60 s, une instruction expirée ou un nonce déjà vu. Aucune
+   commande arbitraire n'est exécutée.
+4. **Inventaire** : pour `inventory`, l'agent collecte en lecture seule
+   namespaces, déploiements, pods (conteneurs et `initContainers` : image,
+   `securityContext`, limites CPU et mémoire), Ingress (hôtes TLS), métriques
+   `metrics.k8s.io` (nœuds et pods, si metrics-server répond) et événements,
+   puis répond
+   `{"type":"inventory","nonce":"<celui de l'instruction>","inventory":{…}}`.
+   La plateforme valide et calcule elle-même les contrôles ; l'agent ne juge
+   rien. Les métriques indisponibles sont omises sans faire échouer l'inventaire.
+5. **Journaux** : JSON sur la sortie standard. Aucun jeton ni clé privée n'y figure.
 
 Une erreur transitoire à l'enregistrement (réseau, Secret injoignable) est
-réessayée. Un refus de la plateforme (401) arrête l'agent, car un nouvel essai
-avec le même jeton échouerait aussi.
+réessayée. Un refus de la plateforme (401), un jeton absent ou une clé publique
+invalide arrêtent l'agent. Un Secret de phase 1 déjà enregistré sans
+`signingPublicKey` continue d'envoyer des battements mais refuse les
+instructions avec un avertissement ; il faut le ré-enregistrer pour activer
+l'audit.
+
+## Format d'inventaire
+
+L'inventaire brut est un objet JSON dont toutes les clés de premier niveau sont
+toujours présentes, avec `[]` plutôt que `null` pour les listes vides. Les
+éléments sont triés de façon déterministe (namespaces par nom ; déploiements,
+pods et Ingress par namespace puis nom ; conteneurs d'un pod par nom puis
+image ; événements par heure, sujet, message puis source ; métriques par
+scope, nom, sujet, unité puis valeur).
+
+```json
+{
+  "namespaces": ["default", "prod"],
+  "deployments": [
+    {"namespace": "default", "name": "web", "replicas": 2, "readyReplicas": 1}
+  ],
+  "pods": [
+    {
+      "namespace": "default",
+      "name": "web-1",
+      "phase": "Running",
+      "securityContext": {"runAsNonRoot": true, "runAsUser": 1000},
+      "containers": [
+        {
+          "name": "app",
+          "image": "harbor.devzone.internal/app/web:1.2.3",
+          "securityContext": {"runAsNonRoot": false, "runAsUser": 0},
+          "resources": {"limits": {"cpu": "500m", "memory": "256Mi"}}
+        },
+        {
+          "name": "init",
+          "image": "harbor.devzone.internal/app/init:1.0.0",
+          "securityContext": {},
+          "resources": {"limits": {"cpu": "", "memory": ""}}
+        }
+      ]
+    }
+  ],
+  "ingresses": [
+    {"namespace": "default", "name": "web", "tlsHosts": ["web.devzone.internal"]}
+  ],
+  "metrics": [
+    {"name": "cpu", "scope": "node", "subject": "n1", "unit": "cores", "value": 0.25},
+    {"name": "memory", "scope": "pod", "subject": "default/web-1", "unit": "bytes", "value": 201326592}
+  ],
+  "events": [
+    {
+      "time": "2026-12-20T11:00:00Z",
+      "source": "kubelet",
+      "kind": "Warning",
+      "severity": "warning",
+      "subject": "default/web-1",
+      "message": "Back-off pulling image"
+    }
+  ]
+}
+```
+
+- `securityContext` ne porte que `runAsNonRoot` et `runAsUser` (absents s'ils
+  ne sont pas définis ou si l'UID est négatif) ; un conteneur sans contexte
+  hérite de celui du pod, et sans aucun réglage Kubernetes l'exécute en root.
+- `containers` réunit les `initContainers` puis les conteneurs applicatifs,
+  triés par nom puis image. `resources.limits.cpu` et `memory` sont les chaînes
+  Kubernetes (`500m`, `256Mi`) ou `""` si absentes.
+- `ingresses[].tlsHosts` liste les hôtes des entrées TLS ; une entrée TLS sans
+  hôte produit `""`, et un Ingress sans TLS produit `[]`.
+- `metrics[].scope` vaut `node` ou `pod` ; les valeurs CPU sont en `cores` et
+  la mémoire en `bytes`. Les métriques absentes ou illisibles sont omises.
+- `events[].severity` vaut `warning` pour un événement Kubernetes `Warning`,
+  `info` sinon ; les champs texte sont tronqués sans couper un caractère UTF-8.
+- **Bornes** : au plus 1000 namespaces, 5000 déploiements, 5000 pods, 20000
+  conteneurs au total, 2000 Ingress (256 hôtes TLS et 253 octets par hôte au
+  plus), 20000 métriques et 5000 événements. Les noms et sujets sont bornés à
+  1024 octets, les images à 1024, les limites et phases à 64, les types et
+  gravités d'événement à 64, les sources, sujets et messages d'événement à
+  1024. Au-delà, les collections sont tronquées après tri ; la plateforme refuse
+  tout inventaire hors bornes.
 
 ## Installation
 
@@ -49,9 +146,10 @@ avec le même jeton échouerait aussi.
 
 3. Vérifier dans la console : le cluster passe à « Connecté ».
 
-Si la plateforme utilise une autorité de certification locale, monter le
-certificat dans le pod et définir `CA_FILE` vers ce fichier PEM. Il s'ajoute aux
-racines système. Il n'est pas configuré par défaut.
+Si la plateforme utilise une autorité de certification locale, la ConfigMap
+`devzone-ca` (clé `devzone-ca.crt`, créée par `devzonectl agent install`) est montée
+en lecture seule sous `/etc/devzone-ca` et `CA_FILE` pointe vers ce fichier ; il
+s'ajoute aux racines système, et son absence n'est pas une erreur.
 
 ### Variables d'environnement
 
@@ -65,13 +163,18 @@ racines système. Il n'est pas configuré par défaut.
 
 ## Sécurité
 
-- **Lecture seule** sur le cluster : `get` et `list` sur `nodes`, `get` sur `/version`. Aucun droit d'écriture sur les ressources
-  du cluster.
+- **Lecture seule** sur le cluster : `get` et `list` sur `nodes`, `namespaces`, `pods`, `events`, `deployments`
+  (`apps`), `ingresses` (`networking.k8s.io`) et `metrics.k8s.io` (`nodes`, `pods`), plus `get` sur `/version`.
+  Aucun droit d'écriture sur les ressources du cluster.
 - **Écriture limitée** : `get` et `update` sur le seul Secret `devzone-agent`
   (`resourceNames`), dans le namespace de l'agent.
 - **Jetons** : `agentToken` et `registrationToken` ne sont jamais journalisés,
   ni affichés. Ils ne figurent que dans le Secret et, pour `agentToken`, dans
-  l'en-tête `Authorization` de la liaison.
+  l'en-tête `Authorization` de la liaison. `signingPublicKey` est une clé
+  publique rangée dans le Secret pour vérifier les instructions.
+- **Instructions** : liste fermée d'actions (`inventory`), signature Ed25519,
+  validité 60 s au plus et nonce à usage unique ; toute instruction invalide
+  est refusée et journalisée sans exécution.
 - **Conteneur** : image distroless `nonroot` (UID 65532), système de fichiers
   en lecture seule, aucune capacité Linux, `seccomp: RuntimeDefault`.
 - **Réseau** : aucun port exposé. Seule la sortie vers la plateforme est
@@ -86,9 +189,10 @@ make test   # tests, puis tests avec -race
 make lint   # gofmt -l doit être vide, puis go vet
 ```
 
-Le code est en Go. Les identifiants sont en anglais et les commentaires en
-français. La CI (`.github/workflows/ci.yml`) vérifie le formatage, `vet`, les
-tests et la course, puis construit l'image avec ko.
+Le nouveau code est en Go ; ses identifiants, commentaires et messages sont en
+anglais. La documentation (ce README) reste en français. La CI
+(`.gitlab-ci.yml`) vérifie le formatage, `vet`, les tests et la course, puis
+construit l'image avec ko.
 
 ## Image et releases
 
