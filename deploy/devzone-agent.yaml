@@ -110,7 +110,7 @@ spec:
         - name: agent
           # Remplacer <version> par le tag publié (ex. v0.1.0) ; le digest
           # (image@sha256:…) est à figer à chaque release.
-          image: ghcr.io/simbienvenuehoulboumi/devzone-agent:<version>
+          image: ghcr.io/simbienvenuehoulboumi/devzone-agent/agent:<version>
           imagePullPolicy: IfNotPresent
           env:
             # URL de la plateforme (connexion sortante, TLS).
