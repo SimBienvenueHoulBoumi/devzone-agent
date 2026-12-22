@@ -21,15 +21,15 @@ import (
 
 const testToken = "agent-token-secret-789"
 
-// fakeCollector fournit un état de cluster fixe.
+// fakeCollector provides a fixed cluster state.
 type fakeCollector struct{}
 
 func (fakeCollector) Snapshot(context.Context) (cluster.Snapshot, error) {
 	return cluster.Snapshot{KubeVersion: "v1.31.2", Nodes: []cluster.Node{{Name: "n1", Ready: true}}}, nil
 }
 
-// fakeClock enregistre les délais demandés. Quand cancelAt délais ont été
-// demandés, il annule ctx ; sinon l'attente est immédiate.
+// fakeClock records requested delays. When cancelAt delays have been requested,
+// it cancels ctx; otherwise the wait is immediate.
 type fakeClock struct {
 	mu       sync.Mutex
 	delays   []time.Duration
@@ -55,12 +55,12 @@ func (c *fakeClock) recorded() []time.Duration {
 	return append([]time.Duration(nil), c.delays...)
 }
 
-// newLogger écrit les journaux JSON dans buf.
+// newLogger writes JSON logs into buf.
 func newLogger(buf *bytes.Buffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// wsURL convertit l'URL httptest en URL de base de la plateforme.
+// newLink converts the httptest URL into a platform base URL and builds a link.
 func newLink(t *testing.T, base string, clock Clock, interval time.Duration, logs *bytes.Buffer) *Link {
 	t.Helper()
 	l, err := New(Config{
@@ -74,7 +74,7 @@ func newLink(t *testing.T, base string, clock Clock, interval time.Duration, log
 		HeartbeatInterval: interval,
 	})
 	if err != nil {
-		t.Fatalf("New : %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	return l
 }
@@ -87,7 +87,7 @@ func TestHeartbeatsReceivedWithAuth(t *testing.T) {
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+testToken {
-			http.Error(w, "non autorisé", http.StatusUnauthorized)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		conn, err := websocket.Accept(w, r, nil)
@@ -124,18 +124,18 @@ func TestHeartbeatsReceivedWithAuth(t *testing.T) {
 				AgentVersion: "test-version",
 			}
 			if !reflect.DeepEqual(hb, want) {
-				t.Errorf("battement = %+v, attendu %+v", hb, want)
+				t.Errorf("heartbeat = %+v, want %+v", hb, want)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("battement %d non reçu", i+1)
+			t.Fatalf("heartbeat %d not received", i+1)
 		}
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Errorf("Run = %v, attendu context.Canceled", err)
+		t.Errorf("Run = %v, want context.Canceled", err)
 	}
 	if strings.Contains(logs.String(), testToken) {
-		t.Errorf("jeton présent dans les journaux : %s", logs.String())
+		t.Errorf("token present in logs: %s", logs.String())
 	}
 }
 
@@ -155,10 +155,10 @@ func TestReconnectsAfterDrop(t *testing.T) {
 		if n == 2 {
 			close(reconnected)
 		}
-		// Les deux premières connexions sont coupées après un battement.
+		// The first connection is closed after one heartbeat.
 		if n <= 1 {
 			_, _, _ = conn.Read(r.Context())
-			conn.Close(websocket.StatusGoingAway, "coupure simulée")
+			conn.Close(websocket.StatusGoingAway, "simulated drop")
 			return
 		}
 		defer conn.CloseNow()
@@ -181,20 +181,20 @@ func TestReconnectsAfterDrop(t *testing.T) {
 	select {
 	case <-reconnected:
 	case <-time.After(5 * time.Second):
-		t.Fatal("pas de reconnexion après la coupure")
+		t.Fatal("no reconnection after drop")
 	}
 	cancel()
 	<-done
 
 	delays := clock.recorded()
 	if len(delays) == 0 || delays[0] != time.Second {
-		t.Errorf("délai après session réussie = %v, attendu 1s en premier", delays)
+		t.Errorf("delay after successful session = %v, want 1s first", delays)
 	}
 }
 
 func TestBackoffGrowsAndCaps(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "indisponible", http.StatusServiceUnavailable)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 
@@ -205,19 +205,19 @@ func TestBackoffGrowsAndCaps(t *testing.T) {
 	l := newLink(t, srv.URL, clock, time.Second, &logs)
 
 	if err := l.Run(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run = %v, attendu context.Canceled", err)
+		t.Fatalf("Run = %v, want context.Canceled", err)
 	}
 	want := []time.Duration{
 		1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
 		16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second,
 	}
 	if got := clock.recorded(); !reflect.DeepEqual(got, want) {
-		t.Errorf("délais = %v, attendu %v", got, want)
+		t.Errorf("delays = %v, want %v", got, want)
 	}
 }
 
 func TestNewRejectsBadScheme(t *testing.T) {
 	if _, err := New(Config{PlatformURL: "ftp://x", Logger: newLogger(&bytes.Buffer{})}); err == nil {
-		t.Fatal("erreur attendue pour un schéma non HTTP")
+		t.Fatal("expected error for a non-HTTP scheme")
 	}
 }

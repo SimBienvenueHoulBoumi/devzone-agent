@@ -1,8 +1,7 @@
-// Package link maintient la liaison sortante WebSocket vers la plateforme :
-// battements de vie périodiques et reconnexion à délai croissant.
+// Package link maintains the outgoing WebSocket link to the platform:
+// periodic heartbeats and reconnection with growing backoff.
 //
-// Le jeton d'agent part uniquement dans l'en-tête Authorization ; il n'est
-// jamais journalisé.
+// The agent token is sent only in the Authorization header; it is never logged.
 package link
 
 import (
@@ -13,11 +12,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/cluster"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
 )
 
 const (
@@ -28,7 +30,7 @@ const (
 	heartbeatType    = "heartbeat"
 )
 
-// Clock abstrait l'attente entre deux tentatives, pour les tests.
+// Clock abstracts the wait between two attempts, for tests.
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
 }
@@ -37,29 +39,37 @@ type realClock struct{}
 
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Config regroupe les dépendances de la liaison.
+// Config groups the link's dependencies.
 type Config struct {
 	PlatformURL  string
-	Token        string // agentToken : jamais journalisé
+	Token        string // agentToken: never logged
 	AgentVersion string
 	HTTP         *http.Client
 	Collector    interface {
 		Snapshot(ctx context.Context) (cluster.Snapshot, error)
 	}
-	Logger *slog.Logger
+	// InventoryCollector answers signed inventory instructions; when nil, they are refused.
+	InventoryCollector interface {
+		Inventory(ctx context.Context) (inventory.Inventory, error)
+	}
+	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
+	// Empty (legacy), no instruction is accepted: the link stays heartbeat-only.
+	SigningPublicKey string
+	Logger           *slog.Logger
 
-	// Clock et HeartbeatInterval sont facultatifs ; ils servent aux tests.
+	// Clock and HeartbeatInterval are optional; they are used by tests.
 	Clock             Clock
 	HeartbeatInterval time.Duration
 }
 
-// Link maintient la liaison décrite par sa Config.
+// Link maintains the link described by its Config.
 type Link struct {
-	cfg Config
-	url string
+	cfg      Config
+	url      string
+	verifier *instruction.Verifier
 }
 
-// heartbeat est le message envoyé toutes les 15 s.
+// heartbeat is the message sent every 15 s.
 type heartbeat struct {
 	Type         string         `json:"type"`
 	KubeVersion  string         `json:"kubeVersion"`
@@ -67,12 +77,12 @@ type heartbeat struct {
 	AgentVersion string         `json:"agentVersion"`
 }
 
-// New valide la Config et prépare la liaison. L'URL HTTP(S) de la plateforme
-// est convertie en ws(s) pour le WebSocket.
+// New validates Config and prepares the link. The platform's HTTP(S) URL
+// is converted to ws(s) for the WebSocket.
 func New(cfg Config) (*Link, error) {
 	u, err := url.Parse(cfg.PlatformURL)
 	if err != nil {
-		return nil, fmt.Errorf("URL de la plateforme : %w", err)
+		return nil, fmt.Errorf("platform URL: %w", err)
 	}
 	switch u.Scheme {
 	case "https":
@@ -80,7 +90,7 @@ func New(cfg Config) (*Link, error) {
 	case "http":
 		u.Scheme = "ws"
 	default:
-		return nil, errors.New("URL de la plateforme : schéma http(s) attendu")
+		return nil, errors.New("platform URL: expected http(s) scheme")
 	}
 	u = u.JoinPath(connectPath)
 	if cfg.HTTP == nil {
@@ -92,12 +102,22 @@ func New(cfg Config) (*Link, error) {
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = defaultHeartbeat
 	}
-	return &Link{cfg: cfg, url: u.String()}, nil
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	var verifier *instruction.Verifier
+	if cfg.SigningPublicKey != "" {
+		verifier, err = instruction.NewVerifier(cfg.SigningPublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("signing public key: %w", err)
+		}
+	}
+	return &Link{cfg: cfg, url: u.String(), verifier: verifier}, nil
 }
 
-// Run maintient la liaison jusqu'à l'annulation de ctx, et retourne ctx.Err().
-// Après une session réussie, le délai repart de 1 s ; sinon il double, plafonné
-// à 60 s.
+// Run maintains the link until ctx is canceled, and returns ctx.Err().
+// After a successful session the delay resets to 1 s; otherwise it doubles,
+// capped at 60 s.
 func (l *Link) Run(ctx context.Context) error {
 	delay := backoffInitial
 	for {
@@ -108,7 +128,7 @@ func (l *Link) Run(ctx context.Context) error {
 		if connected {
 			delay = backoffInitial
 		}
-		l.cfg.Logger.Warn("liaison interrompue, nouvelle tentative", "delai", delay.String(), "err", err)
+		l.cfg.Logger.Warn("link interrupted, retrying", "delay", delay.String(), "err", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -118,27 +138,33 @@ func (l *Link) Run(ctx context.Context) error {
 	}
 }
 
-// session ouvre une connexion puis envoie des battements jusqu'à la coupure.
-// connected indique qu'au moins un battement a été envoyé.
+// session opens a connection then sends heartbeats until disconnect.
+// connected reports whether at least one heartbeat was sent.
 func (l *Link) session(ctx context.Context) (connected bool, err error) {
 	conn, _, err := websocket.Dial(ctx, l.url, &websocket.DialOptions{
 		HTTPClient: l.cfg.HTTP,
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + l.cfg.Token}},
 	})
 	if err != nil {
-		return false, fmt.Errorf("connexion : %w", err)
+		return false, fmt.Errorf("connect: %w", err)
 	}
 	defer conn.CloseNow()
-	l.cfg.Logger.Info("liaison établie")
+	l.cfg.Logger.Info("link established")
 
 	sessCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// La lecture détecte la fermeture côté plateforme ; le contenu est ignoré.
+	// Reading handles platform instructions and detects closure.
+	writeMu := &sync.Mutex{}
 	readErr := make(chan error, 1)
 	go func() {
 		for {
-			if _, _, err := conn.Read(sessCtx); err != nil {
+			_, data, err := conn.Read(sessCtx)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			if err := l.handleMessage(sessCtx, conn, writeMu, data); err != nil {
 				readErr <- err
 				return
 			}
@@ -148,7 +174,7 @@ func (l *Link) session(ctx context.Context) (connected bool, err error) {
 	ticker := time.NewTicker(l.cfg.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
-		sent, err := l.beat(sessCtx, conn)
+		sent, err := l.beat(sessCtx, conn, writeMu)
 		connected = connected || sent
 		if err != nil {
 			return connected, err
@@ -157,18 +183,18 @@ func (l *Link) session(ctx context.Context) (connected bool, err error) {
 		case <-sessCtx.Done():
 			return connected, sessCtx.Err()
 		case err := <-readErr:
-			return connected, fmt.Errorf("lecture : %w", err)
+			return connected, fmt.Errorf("read: %w", err)
 		case <-ticker.C:
 		}
 	}
 }
 
-// beat envoie un battement. Si l'état du cluster ne peut être lu, le battement
-// est sauté (et journalisé) plutôt que d'annoncer un cluster vide.
-func (l *Link) beat(ctx context.Context, conn *websocket.Conn) (bool, error) {
+// beat sends a heartbeat. If the cluster state cannot be read, the beat
+// is skipped (and logged) instead of announcing an empty cluster.
+func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) (bool, error) {
 	snap, err := l.cfg.Collector.Snapshot(ctx)
 	if err != nil {
-		l.cfg.Logger.Warn("état du cluster indisponible, battement sauté", "err", err)
+		l.cfg.Logger.Warn("cluster state unavailable, heartbeat skipped", "err", err)
 		return false, nil
 	}
 	payload, err := json.Marshal(heartbeat{
@@ -178,10 +204,10 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn) (bool, error) {
 		AgentVersion: l.cfg.AgentVersion,
 	})
 	if err != nil {
-		return false, fmt.Errorf("encodage du battement : %w", err)
+		return false, fmt.Errorf("encode heartbeat: %w", err)
 	}
-	if err := conn.Write(ctx, websocket.MessageText, payload); err != nil {
-		return false, fmt.Errorf("envoi du battement : %w", err)
+	if err := writeText(ctx, conn, writeMu, payload); err != nil {
+		return false, fmt.Errorf("send heartbeat: %w", err)
 	}
 	return true, nil
 }

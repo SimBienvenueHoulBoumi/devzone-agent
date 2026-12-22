@@ -1,4 +1,4 @@
-# Manifeste d'installation de l'agent devzone (phase 1).
+# Manifeste d'installation de l'agent devzone (phase 2 : audit).
 #
 # Prérequis : le Secret devzone-agent doit exister AVANT l'application de ce
 # fichier, avec le jeton d'enregistrement obtenu dans la console :
@@ -18,14 +18,25 @@ metadata:
   namespace: devzone-agent
 automountServiceAccountToken: true
 ---
-# Lecture seule sur le cluster : nœuds et /version (moindre privilège, phase 1).
+# Lecture seule minimale du cluster : nœuds et /version, plus les ressources
+# de l'inventaire d'audit (namespaces, pods, déploiements, ingresses,
+# événements) et les métriques metrics-server (phase 2).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: devzone-agent
 rules:
   - apiGroups: [""]
-    resources: ["nodes"]
+    resources: ["nodes", "namespaces", "pods", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
     verbs: ["get", "list"]
   - nonResourceURLs: ["/version"]
     verbs: ["get"]
