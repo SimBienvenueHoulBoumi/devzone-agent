@@ -198,9 +198,12 @@ construit l'image avec ko.
 
 - L'image est construite avec **ko** (`.ko.yaml`, base distroless `nonroot`) et
   publiée en `linux/amd64` et `linux/arm64` sur
-  `ghcr.io/simbienvenuehoulboumi/devzone-agent:<tag>` à chaque tag `vX.Y.Z`,
+  `ghcr.io/simbienvenuehoulboumi/devzone-agent/agent:<tag>` à chaque tag `vX.Y.Z`,
   par le seul workflow GitHub du dépôt (`.github/workflows/image.yml`). Une
-  attestation de provenance est produite. La CI GitLab construit l'image sans
+  attestation de provenance est produite. Ce paquet est créé par le workflow,
+  donc relié au dépôt (droit d'écriture du `GITHUB_TOKEN`) ; l'ancien paquet
+  `ghcr.io/simbienvenuehoulboumi/devzone-agent`, poussé à la main et relié à
+  aucun dépôt, garde seulement `v0.1.0`. La CI GitLab construit l'image sans
   la pousser : les clusters distants tirent cette image publique.
 - Republier l'image d'un tag existant (par exemple un tag posé avant ce
   workflow) : `gh workflow run image.yml -f tag=vX.Y.Z`.
