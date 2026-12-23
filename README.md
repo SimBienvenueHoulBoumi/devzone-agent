@@ -177,6 +177,42 @@ scope, nom, sujet, unité puis valeur).
 
 ## Installation
 
+### Avec devzonectl (recommandé)
+
+`devzonectl` autonome (`cmd/devzonectl`) ne porte que les commandes `agent` et
+applique les manifestes de `deploy/` avec client-go : il suffit du kubeconfig du
+cluster, sans kubectl. Installation en une ligne, somme SHA-256 vérifiée :
+
+```sh
+# macOS, Linux (installé dans ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/SimBienvenueHoulBoumi/devzone-agent/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (installé dans %LOCALAPPDATA%\devzone\bin, ajouté au PATH utilisateur)
+irm https://raw.githubusercontent.com/SimBienvenueHoulBoumi/devzone-agent/main/scripts/install.ps1 | iex
+```
+
+Puis la commande affichée par la console (jeton à usage unique) :
+
+```sh
+devzonectl agent install --platform https://devzone.example --token <jeton>
+```
+
+- `--token -` lit le jeton sur l'entrée standard (il n'apparaît alors dans
+  aucun argument de processus) ; il est écrit directement dans le Secret.
+- `--context`, `--kubeconfig` : cluster cible (défaut : contexte courant).
+- `--version` : version de l'agent, par défaut celle de devzonectl.
+- `--ca-file` : autorité locale de la plateforme (optionnelle).
+- `--allow-bootstrap` : opt-in au socle ; plus tard `devzonectl agent
+  allow-bootstrap` ou `revoke-bootstrap`.
+- `--wait 2m` : attend le démarrage de l'agent (`0s` n'attend pas).
+
+Chaque étape est affichée : contexte, jeton rangé, manifeste appliqué, agent
+démarré. `DEVZONECTL_VERSION=vX.Y.Z` épingle la version installée par les scripts.
+
+### À la main
+
 1. Créer le jeton d'enregistrement dans la console (superadmin, « Nouveau
    cluster »).
 2. Appliquer le manifeste, en remplaçant d'abord `<version>` par le tag publié
@@ -262,5 +298,9 @@ anglais. La documentation (ce README) reste en français. Avant chaque push,
   workflow) : `gh workflow run image.yml -f tag=vX.Y.Z`.
 - La visibilité publique du paquet se règle une fois, dans les réglages du
   paquet sur GitHub.
+- `devzonectl` autonome : `.github/workflows/devzonectl.yml` attache à la
+  release de chaque tag les archives `devzonectl_<os>_<arch>` (darwin, linux,
+  windows ; amd64, arm64), `SHA256SUMS` et une attestation de provenance
+  (`scripts/build-devzonectl.sh`, reproductible en local).
 - Les releases suivent le flux develop vers main ; infra-ansible épingle la
   version installée (`agent_version`).
