@@ -95,6 +95,14 @@ var catalog = []Module{
 		Requires: []string{"traefik"}, NeedsDomain: true,
 		values: nexusValues, prepare: nexusPrepare,
 	},
+	// Monitoring : kube-prometheus-stack (Prometheus, Grafana, kube-state-metrics, node-exporter), chart de
+	// la communauté Prometheus ; aucun rôle ansible à reprendre. Compte Grafana généré (monitoring.go).
+	{
+		Name: "monitoring", RepoURL: "https://prometheus-community.github.io/helm-charts", Chart: "kube-prometheus-stack",
+		Version: "96.9.5", Namespace: "monitoring", MemoryBytes: 2048 * mi,
+		Requires: []string{"traefik"}, NeedsDomain: true,
+		values: monitoringValues, prepare: monitoringPrepare,
+	},
 }
 
 // ErrUnknownModule : un module hors catalogue a été demandé.
