@@ -24,6 +24,35 @@ type recorder struct {
 	failOn     string
 	notReady   int
 	deleted    []string
+	secrets    map[string]map[string]string
+	created    []string
+}
+
+func (r *recorder) GetSecret(_ context.Context, namespace, name string) (map[string]string, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	data, ok := r.secrets[namespace+"/"+name]
+	return data, ok, nil
+}
+
+func (r *recorder) CreateSecret(_ context.Context, obj *unstructured.Unstructured) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.secrets == nil {
+		r.secrets = map[string]map[string]string{}
+	}
+	key := obj.GetNamespace() + "/" + obj.GetName()
+	if _, exists := r.secrets[key]; exists {
+		return errors.New("already exists")
+	}
+	data := map[string]string{}
+	values, _, _ := unstructured.NestedStringMap(obj.Object, "stringData")
+	for k, v := range values {
+		data[k] = v
+	}
+	r.secrets[key] = data
+	r.created = append(r.created, key)
+	return nil
 }
 
 func (r *recorder) DeleteApplication(_ context.Context, name string) error {
@@ -83,9 +112,9 @@ func TestRunAppliesCRDsFirstThenArgoCDThenApplications(t *testing.T) {
 	rec := &recorder{notReady: 2}
 	in := NewInstaller(rec)
 	in.sleep = func(time.Duration) {}
-	mods, _ := ParseModules("modules=cert-manager")
+	req, _ := ParseRequest("modules=cert-manager")
 
-	if err := in.Run(context.Background(), mods); err != nil {
+	if err := in.Run(context.Background(), req); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if len(rec.namespaces) != 1 || rec.namespaces[0] != ArgoNamespace {
@@ -111,11 +140,11 @@ func TestStartReportsFailureAndRefusesConcurrentRuns(t *testing.T) {
 	rec := &recorder{failOn: "devzone-harbor"}
 	in := NewInstaller(rec)
 	in.sleep = func(time.Duration) {}
-	mods, _ := ParseModules("modules=harbor")
-	if err := in.Start(context.Background(), mods); err != nil {
+	req, _ := ParseRequest("modules=harbor")
+	if err := in.Start(context.Background(), req); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if err := in.Start(context.Background(), mods); !errors.Is(err, ErrBusy) {
+	if err := in.Start(context.Background(), req); !errors.Is(err, ErrBusy) {
 		// The first run may already be over; only a running install refuses.
 		if phase, _, _ := in.State(); phase == PhaseInstalling || phase == PhaseApplying {
 			t.Errorf("second Start while running: err = %v", err)
@@ -139,7 +168,7 @@ func TestStartReportsFailureAndRefusesConcurrentRuns(t *testing.T) {
 
 func TestApplicationPinsTheChartAndSyncsAutomatically(t *testing.T) {
 	m, _ := lookup("cert-manager")
-	app := Application(m)
+	app := Application(m, Request{})
 	if app.GetNamespace() != ArgoNamespace || app.GetLabels()[ModuleLabel] != "cert-manager" {
 		t.Errorf("metadata = %+v", app.Object["metadata"])
 	}

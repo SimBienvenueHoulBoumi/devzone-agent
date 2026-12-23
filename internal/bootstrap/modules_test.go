@@ -1,0 +1,178 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
+)
+
+func TestParseRequestDomainIssuerAndDependencies(t *testing.T) {
+	req, err := ParseRequest("modules=zitadel,cloudnative-pg,traefik,cert-manager;domain=devzone.example.org;issuer=selfsigned")
+	if err != nil {
+		t.Fatalf("ParseRequest: %v", err)
+	}
+	got := names(req.Modules)
+	if strings.Join(got, ",") != "traefik,cert-manager,cloudnative-pg,zitadel" {
+		t.Errorf("modules not in catalog order: %v", got)
+	}
+	if req.Domain != "devzone.example.org" || req.Issuer != IssuerSelfSigned || req.Host("zitadel") != "zitadel.devzone.example.org" {
+		t.Errorf("request = %+v", req)
+	}
+	if _, err := ParseRequest("modules=traefik,harbor"); err != nil {
+		t.Errorf("legacy params refused: %v", err)
+	}
+
+	for _, params := range []string{
+		"modules=zitadel,traefik;domain=example.org",                  // cloudnative-pg missing
+		"modules=nexus,traefik",                                       // domain missing
+		"modules=traefik;domain=localhost",                            // single label
+		"modules=traefik;domain=Example.org",                          // uppercase
+		"modules=traefik;domain=exa_mple.org",                         // invalid character
+		"modules=traefik;domain=" + strings.Repeat("a", 250) + ".org", // too long
+		"modules=traefik;issuer=selfsigned",                           // cert-manager missing
+		"modules=traefik,cert-manager;issuer=letsencrypt",             // issuer outside the list
+		"modules=traefik;repo=https://evil",                           // unknown key
+		"modules=traefik;domain=example.org;domain=evil.org",          // repeated key
+	} {
+		if _, err := ParseRequest(params); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("ParseRequest(%q): err = %v, want ErrInvalidRequest", params, err)
+		}
+	}
+}
+
+func TestEnsureSecretNeverOverwrites(t *testing.T) {
+	rec := &recorder{secrets: map[string]map[string]string{"nexus/nexus-root": {"password": "kept"}}}
+	in := NewInstaller(rec)
+	calls := 0
+	data, err := in.ensureSecret(context.Background(), secretSpec{"nexus", "nexus-root", "Opaque", func() (map[string]string, error) {
+		calls++
+		return map[string]string{"password": "new"}, nil
+	}})
+	if err != nil || data["password"] != "kept" || calls != 0 || len(rec.created) != 0 {
+		t.Errorf("existing secret: data=%v err=%v calls=%d created=%v", data, err, calls, rec.created)
+	}
+}
+
+func TestRandomSecretsAreLongAndDistinct(t *testing.T) {
+	a, _ := randomString(32)
+	b, _ := randomString(32)
+	if len(a) != 32 || a == b {
+		t.Errorf("randomString: %q %q", a, b)
+	}
+	p, _ := strongPassword()
+	if len(p) < 24 || !strings.ContainsAny(p, "-") {
+		t.Errorf("strongPassword = %q", p)
+	}
+}
+
+func TestRunPreparesZitadelWithGeneratedSecrets(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, err := ParseRequest("modules=traefik,cloudnative-pg,zitadel;domain=example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, key := range []string{"zitadel/zitadel-db-app", "zitadel/zitadel-db-superuser", "zitadel/zitadel-masterkey", "zitadel/zitadel-admin", "zitadel/zitadel-config"} {
+		if rec.secrets[key] == nil {
+			t.Errorf("secret %s not generated", key)
+		}
+	}
+	if k := rec.secrets["zitadel/zitadel-masterkey"]["masterkey"]; len(k) != 32 {
+		t.Errorf("masterkey length = %d", len(k))
+	}
+	var cfg struct {
+		Database struct {
+			Postgres struct {
+				User struct{ Password string }
+			}
+		}
+		FirstInstance struct {
+			Org struct {
+				Human struct {
+					Password string
+					Email    struct{ Address string }
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(rec.secrets["zitadel/zitadel-config"]["config.yaml"]), &cfg); err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
+	if cfg.Database.Postgres.User.Password != rec.secrets["zitadel/zitadel-db-app"]["password"] ||
+		cfg.FirstInstance.Org.Human.Password != rec.secrets["zitadel/zitadel-admin"]["password"] ||
+		cfg.FirstInstance.Org.Human.Email.Address != "admin@example.org" {
+		t.Errorf("config.yaml not consistent with the generated secrets: %+v", cfg)
+	}
+	db, app := -1, -1
+	for i, a := range rec.applied {
+		switch a {
+		case "Cluster/zitadel-db":
+			db = i
+		case "Application/devzone-zitadel":
+			app = i
+		}
+	}
+	if db == -1 || app == -1 || db > app {
+		t.Errorf("database not applied before the Application: %v", rec.applied)
+	}
+
+	// A second run keeps every secret.
+	before := rec.secrets["zitadel/zitadel-admin"]["password"]
+	created := len(rec.created)
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if rec.secrets["zitadel/zitadel-admin"]["password"] != before || len(rec.created) != created {
+		t.Error("a second run regenerated secrets")
+	}
+}
+
+func TestApplicationValuesFollowTheRequest(t *testing.T) {
+	m, _ := lookup("nexus")
+	req := Request{Domain: "example.org", Issuer: IssuerSelfSigned}
+	app := Application(m, req)
+	hosts, _, _ := unstructured.NestedStringSlice(app.Object, "spec", "source", "helm", "valuesObject", "ingress", "hosts")
+	if len(hosts) != 1 || hosts[0] != "nexus.example.org" {
+		t.Errorf("hosts = %v", hosts)
+	}
+	issuer, _, _ := unstructured.NestedString(app.Object, "spec", "source", "helm", "valuesObject", "ingress", "annotations", "cert-manager.io/cluster-issuer")
+	if issuer != SelfSignedIssuer {
+		t.Errorf("issuer annotation = %q", issuer)
+	}
+	secret, _, _ := unstructured.NestedString(app.Object, "spec", "source", "helm", "valuesObject", "rootPassword", "secret")
+	if secret != "nexus-root" {
+		t.Errorf("root password secret = %q", secret)
+	}
+	limit, _, _ := unstructured.NestedInt64(app.Object, "spec", "syncPolicy", "retry", "limit")
+	if limit != 10 {
+		t.Errorf("retry limit = %d", limit)
+	}
+	plain := Application(m, Request{Domain: "example.org"})
+	tls, _, _ := unstructured.NestedSlice(plain.Object, "spec", "source", "helm", "valuesObject", "ingress", "tls")
+	if len(tls) != 0 {
+		t.Errorf("tls without issuer = %v", tls)
+	}
+}
+
+func TestRunAppliesTheSelfSignedIssuerAfterCertManager(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, _ := ParseRequest("modules=cert-manager;issuer=selfsigned")
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	last := rec.applied[len(rec.applied)-1]
+	if last != "ClusterIssuer/"+SelfSignedIssuer {
+		t.Errorf("last applied = %q", last)
+	}
+}
