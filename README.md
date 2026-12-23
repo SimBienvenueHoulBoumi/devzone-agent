@@ -75,9 +75,22 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
   GitOps, synchronisation automatique.
 - **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
-  cloudnative-pg, kyverno, harbor ; charts officiels aux versions éprouvées par la
-  plateforme. Une instruction ne choisit que parmi ces noms : ni dépôt, ni chart,
-  ni valeur ne viennent de la plateforme.
+  cloudnative-pg, kyverno, harbor, zitadel, nexus ; charts aux versions éprouvées
+  par la plateforme (Nexus CE : chart communautaire `stevehipwell/nexus3`, le chart
+  officiel imposant la licence Pro). Une instruction ne choisit que parmi ces noms :
+  ni dépôt, ni chart, ni valeur ne viennent de la plateforme.
+- **Domaine et émetteur** : `modules=…;domain=devzone.example.org;issuer=selfsigned`
+  (les deux clés sont facultatives, une seule ligne signée). Zitadel et Nexus
+  exigent un domaine (`zitadel.<domaine>`, `nexus.<domaine>`) ; `issuer=selfsigned`
+  crée le ClusterIssuer `devzone-selfsigned` et active le TLS des ingress (exige
+  cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus ← traefik.
+  Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
+  donnent `invalid_modules`. Les modules s'installent dans l'ordre du catalogue.
+- **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
+  Zitadel, comptes d'administration, tirés par `crypto/rand` et écrits dans des
+  Secrets créés seulement s'ils manquent (jamais réécrits). Ils ne quittent pas le
+  cluster : ni journal, ni battement, ni réponse. Le propriétaire lit les accès avec
+  `kubectl -n zitadel get secret zitadel-admin` et `kubectl -n nexus get secret nexus-root`.
 - **Suivi** : chaque battement porte `base` : opt-in (`allowed`, vérifié par
   SelfSubjectAccessReview, au plus une fois par minute), phase (`installing`,
   `applying`, `done`, `failed` et son erreur) et état de chaque module (`sync`,

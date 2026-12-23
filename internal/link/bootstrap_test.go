@@ -30,12 +30,12 @@ func (f *fakeBase) Status(context.Context) *bootstrap.Status {
 	return &bootstrap.Status{Allowed: f.allowed, Modules: []bootstrap.ModuleStatus{}}
 }
 func (f *fakeBase) Allowed(context.Context) bool { return f.allowed }
-func (f *fakeBase) Start(_ context.Context, modules []bootstrap.Module) error {
+func (f *fakeBase) Start(_ context.Context, req bootstrap.Request) error {
 	if f.busy {
 		return errors.New("busy")
 	}
 	names := []string{}
-	for _, m := range modules {
+	for _, m := range req.Modules {
 		names = append(names, m.Name)
 	}
 	f.started = append(f.started, names)
@@ -53,6 +53,8 @@ func TestBootstrapAnswer(t *testing.T) {
 		{"accepted with the opt-in", &fakeBase{allowed: true}, "modules=traefik,harbor", true, ""},
 		{"refused without the opt-in", &fakeBase{}, "modules=traefik", false, "not_allowed"},
 		{"refused outside the catalog", &fakeBase{allowed: true}, "modules=evil", false, "invalid_modules"},
+		{"refused without a dependency", &fakeBase{allowed: true}, "modules=nexus;domain=example.org", false, "invalid_modules"},
+		{"refused with an invalid domain", &fakeBase{allowed: true}, "modules=traefik;domain=Evil_Domain", false, "invalid_modules"},
 		{"refused while running", &fakeBase{allowed: true, busy: true}, "modules=traefik", false, "busy"},
 	}
 	for _, tt := range tests {

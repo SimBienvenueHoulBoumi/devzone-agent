@@ -58,7 +58,7 @@ type Config struct {
 	Base interface {
 		Status(ctx context.Context) *bootstrap.Status
 		Allowed(ctx context.Context) bool
-		Start(ctx context.Context, modules []bootstrap.Module) error
+		Start(ctx context.Context, req bootstrap.Request) error
 		Remove(ctx context.Context, module bootstrap.Module) error
 	}
 	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
