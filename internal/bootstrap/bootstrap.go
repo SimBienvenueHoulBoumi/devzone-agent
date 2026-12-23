@@ -49,6 +49,8 @@ type Cluster interface {
 	Apply(ctx context.Context, obj *unstructured.Unstructured) error
 	// CRDEstablished indique si la CRD nommée est établie.
 	CRDEstablished(ctx context.Context, name string) (bool, error)
+	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
+	DeleteApplication(ctx context.Context, name string) error
 }
 
 // Installer installe le socle, une fois à la fois, et garde la phase courante pour les messages de vie.
@@ -91,6 +93,23 @@ func (in *Installer) Start(ctx context.Context, modules []Module) error {
 		in.phase = PhaseDone
 	}()
 	return nil
+}
+
+// Remove supprime l'Application du module ; le finalizer d'Argo CD retire ensuite ses ressources.
+// Refusé (ErrBusy) pendant une installation, qui pourrait la recréer.
+func (in *Installer) Remove(ctx context.Context, m Module) error {
+	in.mu.Lock()
+	busy := in.phase == PhaseInstalling || in.phase == PhaseApplying
+	in.mu.Unlock()
+	if busy {
+		return ErrBusy
+	}
+	return in.cluster.DeleteApplication(ctx, ApplicationName(m))
+}
+
+// ApplicationName : nom de l'Application Argo CD d'un module.
+func ApplicationName(m Module) string {
+	return "devzone-" + m.Name
 }
 
 // Run installe Argo CD puis les Applications des modules ; appelée par Start, exposée pour les tests.
@@ -179,7 +198,7 @@ func Application(m Module) *unstructured.Unstructured {
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",
 		"metadata": map[string]any{
-			"name":       "devzone-" + m.Name,
+			"name":       ApplicationName(m),
 			"namespace":  ArgoNamespace,
 			"labels":     map[string]any{ModuleLabel: m.Name},
 			"finalizers": []any{"resources-finalizer.argocd.argoproj.io"},

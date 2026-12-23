@@ -65,6 +65,10 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   (`modules=traefik,harbor`) sont inclus dans la signature (dernière ligne). L'agent
   répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
   (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
+- **Instruction `remove-module`** : paramètre signé `module=harbor` (catalogue seul).
+  L'agent supprime l'Application `devzone-harbor` ; le finalizer d'Argo CD retire
+  ensuite les ressources du module. Mêmes refus que `bootstrap` ; une Application
+  déjà absente est acceptée.
 - **Installation** : namespace `argocd`, CRD d'Argo CD (attente de leur
   établissement), reste d'Argo CD depuis `internal/bootstrap/manifests/argocd.yaml`
   (chart argo-cd épinglé, empreinte vérifiée, rendu par `tools/render-argocd.sh`),

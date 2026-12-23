@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -24,7 +25,7 @@ type inventoryResponse struct {
 	Inventory inventory.Inventory `json:"inventory"`
 }
 
-// bootstrapResponse answers a "bootstrap" instruction: accepted, or the reason of the refusal.
+// bootstrapResponse answers a "bootstrap" or "remove-module" instruction: accepted, or the reason of the refusal.
 // Progress then travels in the heartbeats (base).
 type bootstrapResponse struct {
 	Type     string `json:"type"`
@@ -56,7 +57,9 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 	switch ins.Action {
 	case instruction.ActionInventory:
 	case instruction.ActionBootstrap:
-		return l.handleBootstrap(ctx, conn, writeMu, ins)
+		return l.answer(ctx, conn, writeMu, ins, l.bootstrapAnswer(ctx, ins))
+	case instruction.ActionRemoveModule:
+		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
 	default:
 		l.cfg.Logger.Warn("instruction rejected: action outside contract", "action", ins.Action)
 		return nil
@@ -88,17 +91,15 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 	return nil
 }
 
-// handleBootstrap starts the base bootstrap when the cluster owner opted in, then answers at once.
-// Refusals: not_allowed (no --allow-bootstrap), invalid_modules (outside the catalog), busy (already running).
-func (l *Link) handleBootstrap(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, ins instruction.Instruction) error {
-	resp := l.bootstrapAnswer(ctx, ins)
-	l.cfg.Logger.Info("bootstrap instruction", "instructionId", ins.ID, "accepted", resp.Accepted, "error", resp.Error)
+// answer sends the immediate response to a bootstrap or remove-module instruction.
+func (l *Link) answer(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, ins instruction.Instruction, resp bootstrapResponse) error {
+	l.cfg.Logger.Info("base instruction", "action", ins.Action, "instructionId", ins.ID, "accepted", resp.Accepted, "error", resp.Error)
 	payload, err := json.Marshal(resp)
 	if err != nil {
 		return nil
 	}
 	if err := writeText(ctx, conn, writeMu, payload); err != nil {
-		return fmt.Errorf("send bootstrap response: %w", err)
+		return fmt.Errorf("send %s response: %w", ins.Action, err)
 	}
 	return nil
 }
@@ -114,6 +115,29 @@ func (l *Link) bootstrapAnswer(ctx context.Context, ins instruction.Instruction)
 		resp.Error = "invalid_modules"
 	default:
 		if err := l.cfg.Base.Start(ctx, modules); err != nil {
+			resp.Error = "busy"
+		} else {
+			resp.Accepted = true
+		}
+	}
+	return resp
+}
+
+// removeAnswer decides on a verified remove-module instruction and deletes the module's Application when accepted.
+// Refusals: not_allowed (no --allow-bootstrap), invalid_modules (outside the catalog), busy (install running).
+func (l *Link) removeAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeRemoveModule, Nonce: ins.Nonce}
+	module, err := bootstrap.ParseModule(ins.Params)
+	switch {
+	case l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx):
+		resp.Error = "not_allowed"
+	case err != nil:
+		resp.Error = "invalid_modules"
+	default:
+		if err := l.cfg.Base.Remove(ctx, module); err != nil {
+			if !errors.Is(err, bootstrap.ErrBusy) {
+				l.cfg.Logger.Warn("module removal failed", "module", module.Name, "err", err)
+			}
 			resp.Error = "busy"
 		} else {
 			resp.Accepted = true
