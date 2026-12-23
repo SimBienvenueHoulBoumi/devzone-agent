@@ -17,6 +17,12 @@ const (
 	ActionInventory = "inventory"
 	// TypeInventory is the inventory response type.
 	TypeInventory = "inventory"
+	// ActionBootstrap asks to install Argo CD and the chosen base modules (#29); its params list the modules.
+	ActionBootstrap = "bootstrap"
+	// TypeBootstrap is the bootstrap response type.
+	TypeBootstrap = "bootstrap"
+	// MaxParams bounds the signed parameters of an instruction.
+	MaxParams = 1024
 	// MaxTTL bounds an instruction's validity: a signed instruction must not stay usable indefinitely.
 	MaxTTL = 60 * time.Second
 )
@@ -40,6 +46,8 @@ type Instruction struct {
 	Nonce     string `json:"nonce"`
 	IssuedAt  string `json:"issuedAt"`
 	ExpiresAt string `json:"expiresAt"`
+	// Params are the action's parameters, signed with the rest (bootstrap: "modules=a,b").
+	Params    string `json:"params,omitempty"`
 	Signature string `json:"signature"`
 }
 
@@ -62,9 +70,14 @@ func ParsePublicKey(encoded string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(decoded), nil
 }
 
-// Canonical rebuilds the signed bytes: id, action, nonce, issuedAt, expiresAt separated by newlines.
+// Canonical rebuilds the signed bytes: id, action, nonce, issuedAt, expiresAt separated by newlines,
+// then params on a last line when there are any (an instruction without params keeps its former signature).
 func Canonical(ins Instruction) []byte {
-	return []byte(strings.Join([]string{ins.ID, ins.Action, ins.Nonce, ins.IssuedAt, ins.ExpiresAt}, "\n"))
+	fields := []string{ins.ID, ins.Action, ins.Nonce, ins.IssuedAt, ins.ExpiresAt}
+	if ins.Params != "" {
+		fields = append(fields, ins.Params)
+	}
+	return []byte(strings.Join(fields, "\n"))
 }
 
 // Verifier checks signature, action, expiration and nonce uniqueness.
@@ -101,9 +114,12 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory:
+	case ActionInventory, ActionBootstrap:
 	default:
 		return ErrUnsupportedAction
+	}
+	if len(ins.Params) > MaxParams || strings.ContainsRune(ins.Params, '\n') {
+		return ErrInvalid
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(ins.Signature)
 	if err != nil || len(sig) != ed25519.SignatureSize {

@@ -42,6 +42,10 @@ rules:
   - apiGroups: ["metrics.k8s.io"]
     resources: ["nodes", "pods"]
     verbs: ["get", "list"]
+  # État du socle (#29) : lecture des Applications Argo CD créées par l'agent.
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list"]
   - nonResourceURLs: ["/version"]
     verbs: ["get"]
 ---

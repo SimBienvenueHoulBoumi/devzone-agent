@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/cluster"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
@@ -52,6 +53,13 @@ type Config struct {
 	InventoryCollector interface {
 		Inventory(ctx context.Context) (inventory.Inventory, error)
 	}
+	// Base reports the state of the devzone base and starts its bootstrap (#29); when nil, bootstrap
+	// instructions are refused and heartbeats carry no base state.
+	Base interface {
+		Status(ctx context.Context) *bootstrap.Status
+		Allowed(ctx context.Context) bool
+		Start(ctx context.Context, modules []bootstrap.Module) error
+	}
 	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
 	// Empty (legacy), no instruction is accepted: the link stays heartbeat-only.
 	SigningPublicKey string
@@ -77,6 +85,8 @@ type heartbeat struct {
 	AgentVersion string         `json:"agentVersion"`
 	// Profile is the cluster profile (#28): sent from the first heartbeat on, so the platform detects the cluster on connection.
 	Profile *cluster.Profile `json:"profile,omitempty"`
+	// Base is the state of the devzone base: opt-in, bootstrap phase and Argo CD Applications (#29).
+	Base *bootstrap.Status `json:"base,omitempty"`
 }
 
 // New validates Config and prepares the link. The platform's HTTP(S) URL
@@ -199,13 +209,17 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mut
 		l.cfg.Logger.Warn("cluster state unavailable, heartbeat skipped", "err", err)
 		return false, nil
 	}
-	payload, err := json.Marshal(heartbeat{
+	hb := heartbeat{
 		Type:         heartbeatType,
 		KubeVersion:  snap.KubeVersion,
 		Nodes:        snap.Nodes,
 		AgentVersion: l.cfg.AgentVersion,
 		Profile:      snap.Profile,
-	})
+	}
+	if l.cfg.Base != nil {
+		hb.Base = l.cfg.Base.Status(ctx)
+	}
+	payload, err := json.Marshal(hb)
 	if err != nil {
 		return false, fmt.Errorf("encode heartbeat: %w", err)
 	}
