@@ -5,6 +5,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,16 +22,20 @@ type Node struct {
 type Snapshot struct {
 	KubeVersion string
 	Nodes       []Node
+	// Profile : profil du cluster (#28), nil s'il n'a jamais pu être lu.
+	Profile *Profile
 }
 
 // Collector interroge l'API Kubernetes pour produire un Snapshot.
 type Collector struct {
 	client kubernetes.Interface
+	now    func() time.Time
+	cache  profileCache
 }
 
 // NewCollector retourne un Collector qui utilise client.
 func NewCollector(client kubernetes.Interface) *Collector {
-	return &Collector{client: client}
+	return &Collector{client: client, now: time.Now}
 }
 
 // Snapshot lit la version du serveur (discovery, GET /version) puis la liste
@@ -48,7 +53,11 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	for _, n := range list.Items {
 		nodes = append(nodes, Node{Name: n.Name, Ready: isReady(n)})
 	}
-	return Snapshot{KubeVersion: info.GitVersion, Nodes: nodes}, nil
+	return Snapshot{
+		KubeVersion: info.GitVersion,
+		Nodes:       nodes,
+		Profile:     c.profile(ctx, list.Items, info.GitVersion),
+	}, nil
 }
 
 // isReady indique si la condition Ready du nœud vaut True.
