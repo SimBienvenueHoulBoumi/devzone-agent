@@ -1,0 +1,202 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+// recorder is a fake Cluster: it records what is applied, in order.
+type recorder struct {
+	mu         sync.Mutex
+	namespaces []string
+	applied    []string
+	failOn     string
+	notReady   int
+}
+
+func (r *recorder) EnsureNamespace(_ context.Context, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.namespaces = append(r.namespaces, name)
+	return nil
+}
+
+func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if obj.GetName() == r.failOn {
+		return errors.New("boom")
+	}
+	r.applied = append(r.applied, obj.GetKind()+"/"+obj.GetName())
+	return nil
+}
+
+func (r *recorder) CRDEstablished(context.Context, string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.notReady > 0 {
+		r.notReady--
+		return false, nil
+	}
+	return true, nil
+}
+
+func TestParseModulesKeepsTheCatalogOnly(t *testing.T) {
+	mods, err := ParseModules("modules=traefik,harbor,traefik")
+	if err != nil {
+		t.Fatalf("ParseModules: %v", err)
+	}
+	if len(mods) != 2 || mods[0].Name != "traefik" || mods[1].Name != "harbor" {
+		t.Errorf("modules = %+v", mods)
+	}
+	if mods, err := ParseModules("modules="); err != nil || len(mods) != 0 {
+		t.Errorf("empty list: %v %v", mods, err)
+	}
+	if _, err := ParseModules("modules=traefik,evil"); !errors.Is(err, ErrUnknownModule) {
+		t.Errorf("unknown module: err = %v", err)
+	}
+	if _, err := ParseModules("repo=https://evil"); err == nil {
+		t.Error("params without modules= accepted")
+	}
+}
+
+func TestRunAppliesCRDsFirstThenArgoCDThenApplications(t *testing.T) {
+	rec := &recorder{notReady: 2}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	mods, _ := ParseModules("modules=cert-manager")
+
+	if err := in.Run(context.Background(), mods); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(rec.namespaces) != 1 || rec.namespaces[0] != ArgoNamespace {
+		t.Errorf("namespaces = %v", rec.namespaces)
+	}
+	firstNonCRD, lastCRD := -1, -1
+	for i, a := range rec.applied {
+		if len(a) > 25 && a[:25] == "CustomResourceDefinition/" {
+			lastCRD = i
+		} else if firstNonCRD == -1 {
+			firstNonCRD = i
+		}
+	}
+	if lastCRD == -1 || firstNonCRD < lastCRD {
+		t.Errorf("CRDs not applied first: %v", rec.applied)
+	}
+	if last := rec.applied[len(rec.applied)-1]; last != "Application/devzone-cert-manager" {
+		t.Errorf("last applied = %q, want the module Application", last)
+	}
+}
+
+func TestStartReportsFailureAndRefusesConcurrentRuns(t *testing.T) {
+	rec := &recorder{failOn: "devzone-harbor"}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	mods, _ := ParseModules("modules=harbor")
+	if err := in.Start(context.Background(), mods); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := in.Start(context.Background(), mods); !errors.Is(err, ErrBusy) {
+		// The first run may already be over; only a running install refuses.
+		if phase, _, _ := in.State(); phase == PhaseInstalling || phase == PhaseApplying {
+			t.Errorf("second Start while running: err = %v", err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		phase, failure, modules := in.State()
+		if phase == PhaseFailed {
+			if failure == "" || len(modules) != 1 || modules[0] != "harbor" {
+				t.Errorf("failure = %q, modules = %v", failure, modules)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("phase = %q, want failed", phase)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestApplicationPinsTheChartAndSyncsAutomatically(t *testing.T) {
+	m, _ := lookup("cert-manager")
+	app := Application(m)
+	if app.GetNamespace() != ArgoNamespace || app.GetLabels()[ModuleLabel] != "cert-manager" {
+		t.Errorf("metadata = %+v", app.Object["metadata"])
+	}
+	rev, _, _ := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
+	repo, _, _ := unstructured.NestedString(app.Object, "spec", "source", "repoURL")
+	if rev != "v1.21.3" || repo != "https://charts.jetstack.io" {
+		t.Errorf("source = %s@%s", repo, rev)
+	}
+	crds, _, _ := unstructured.NestedBool(app.Object, "spec", "source", "helm", "valuesObject", "crds", "enabled")
+	if !crds {
+		t.Error("cert-manager values lost")
+	}
+	ns, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace")
+	if ns != "cert-manager" {
+		t.Errorf("destination namespace = %q", ns)
+	}
+}
+
+func TestEmbeddedArgoCDManifestDecodes(t *testing.T) {
+	objs, err := decode(argocdManifest)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	crds := 0
+	for _, o := range objs {
+		if o.GetKind() == "CustomResourceDefinition" {
+			crds++
+		} else if o.GetKind() != "ClusterRole" && o.GetKind() != "ClusterRoleBinding" && o.GetNamespace() != ArgoNamespace {
+			t.Errorf("%s/%s outside %s", o.GetKind(), o.GetName(), ArgoNamespace)
+		}
+	}
+	if crds != 3 || len(objs) < 40 {
+		t.Errorf("objects = %d, CRDs = %d", len(objs), crds)
+	}
+}
+
+func TestReporterStatus(t *testing.T) {
+	kube := fake.NewClientset()
+	allowed := true
+	kube.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authorizationv1.SelfSubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
+	})
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "devzone-traefik", "namespace": ArgoNamespace, "labels": map[string]any{ModuleLabel: "traefik"}},
+		"status":   map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": "Healthy"}},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{appResource: "ApplicationList"}, app)
+	r := NewReporter(kube, dyn, "devzone-agent", nil)
+
+	st := r.Status(context.Background())
+	if !st.Allowed || st.Phase != PhaseDone || len(st.Modules) != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	if m := st.Modules[0]; m.Name != "traefik" || m.Sync != "Synced" || m.Health != "Healthy" {
+		t.Errorf("module = %+v", m)
+	}
+	// The opt-in is cached for a minute, then read again.
+	allowed = false
+	if !r.Allowed(context.Background()) {
+		t.Error("opt-in re-read before allowedCacheFor")
+	}
+	r.now = func() time.Time { return time.Now().Add(allowedCacheFor) }
+	if r.Allowed(context.Background()) {
+		t.Error("opt-in not re-read after allowedCacheFor")
+	}
+}

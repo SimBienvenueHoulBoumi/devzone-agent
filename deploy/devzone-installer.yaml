@@ -1,0 +1,52 @@
+# Opt-in au bootstrap du socle (#29), appliqué seulement par « devzonectl agent install --allow-bootstrap ».
+# Sans ce manifeste, l'agent reste en lecture seule : l'impersonation de devzone-installer est refusée.
+# Révocation : supprimer ces trois objets (devzonectl agent revoke-bootstrap), sans toucher à l'agent.
+#
+# Pourquoi cluster-admin : installer Argo CD crée des CRD, des ClusterRole et des namespaces. Le compte
+# n'est utilisable que par l'agent, et l'agent n'exécute qu'une instruction signée, à liste de modules fermée,
+# appliquant un manifeste Argo CD épinglé embarqué dans son image.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devzone-installer
+  namespace: devzone-agent
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: devzone-installer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: devzone-installer
+    namespace: devzone-agent
+---
+# L'agent peut agir sous devzone-installer, et sous aucun autre compte.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: devzone-agent-bootstrap
+  namespace: devzone-agent
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["devzone-installer"]
+    verbs: ["impersonate"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: devzone-agent-bootstrap
+  namespace: devzone-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: devzone-agent-bootstrap
+subjects:
+  - kind: ServiceAccount
+    name: devzone-agent
+    namespace: devzone-agent

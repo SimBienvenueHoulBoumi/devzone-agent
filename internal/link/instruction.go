@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
 )
@@ -21,6 +22,15 @@ type inventoryResponse struct {
 	Type      string              `json:"type"`
 	Nonce     string              `json:"nonce"`
 	Inventory inventory.Inventory `json:"inventory"`
+}
+
+// bootstrapResponse answers a "bootstrap" instruction: accepted, or the reason of the refusal.
+// Progress then travels in the heartbeats (base).
+type bootstrapResponse struct {
+	Type     string `json:"type"`
+	Nonce    string `json:"nonce"`
+	Accepted bool   `json:"accepted"`
+	Error    string `json:"error,omitempty"`
 }
 
 // handleMessage verifies a received instruction and answers an inventory request.
@@ -43,7 +53,11 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		l.cfg.Logger.Warn("instruction rejected", "action", ins.Action, "err", err)
 		return nil
 	}
-	if ins.Action != instruction.ActionInventory {
+	switch ins.Action {
+	case instruction.ActionInventory:
+	case instruction.ActionBootstrap:
+		return l.handleBootstrap(ctx, conn, writeMu, ins)
+	default:
 		l.cfg.Logger.Warn("instruction rejected: action outside contract", "action", ins.Action)
 		return nil
 	}
@@ -72,6 +86,40 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 	}
 	l.cfg.Logger.Info("inventory sent", "instructionId", ins.ID)
 	return nil
+}
+
+// handleBootstrap starts the base bootstrap when the cluster owner opted in, then answers at once.
+// Refusals: not_allowed (no --allow-bootstrap), invalid_modules (outside the catalog), busy (already running).
+func (l *Link) handleBootstrap(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, ins instruction.Instruction) error {
+	resp := l.bootstrapAnswer(ctx, ins)
+	l.cfg.Logger.Info("bootstrap instruction", "instructionId", ins.ID, "accepted", resp.Accepted, "error", resp.Error)
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		return nil
+	}
+	if err := writeText(ctx, conn, writeMu, payload); err != nil {
+		return fmt.Errorf("send bootstrap response: %w", err)
+	}
+	return nil
+}
+
+// bootstrapAnswer decides on a verified bootstrap instruction and starts the install when it is accepted.
+func (l *Link) bootstrapAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeBootstrap, Nonce: ins.Nonce}
+	modules, err := bootstrap.ParseModules(ins.Params)
+	switch {
+	case l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx):
+		resp.Error = "not_allowed"
+	case err != nil:
+		resp.Error = "invalid_modules"
+	default:
+		if err := l.cfg.Base.Start(ctx, modules); err != nil {
+			resp.Error = "busy"
+		} else {
+			resp.Accepted = true
+		}
+	}
+	return resp
 }
 
 // writeText serializes WebSocket writes: heartbeats and inventory responses share the link.
