@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/cluster"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/config"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
@@ -65,6 +67,16 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("Kubernetes client: %w", err)
 	}
+	dyn, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return fmt.Errorf("dynamic client: %w", err)
+	}
+	// Socle (#29) : l'installeur agit par impersonation de devzone-installer, qui n'existe qu'avec l'opt-in.
+	installerCluster, err := bootstrap.NewKube(restCfg, cfg.PodNamespace)
+	if err != nil {
+		return fmt.Errorf("bootstrap client: %w", err)
+	}
+	base := bootstrap.NewReporter(clientset, dyn, cfg.PodNamespace, bootstrap.NewInstaller(installerCluster))
 	collector := cluster.NewCollector(clientset)
 	inventoryCollector := inventory.NewCollector(clientset).WithLogger(logger)
 
@@ -92,6 +104,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		HTTP:               httpClient,
 		Collector:          collector,
 		InventoryCollector: inventoryCollector,
+		Base:               base,
 		SigningPublicKey:   identity.SigningPublicKey,
 		Logger:             logger,
 	})

@@ -6,8 +6,9 @@ plateforme par une **connexion sortante** (TLS) pour remonter l'état du cluster
 d'audit. Le cluster n'ouvre aucun port vers l'extérieur.
 
 Ce dépôt couvre les **phases 1 et 2** : enregistrement, liaison, vérification
-Ed25519 des instructions et collecte de l'inventaire brut pour l'audit. Les
-déploiements GitOps viendront dans les phases suivantes.
+Ed25519 des instructions et collecte de l'inventaire brut pour l'audit, ainsi que
+le **bootstrap du socle** sur accord explicite du propriétaire du cluster (voir
+[Socle](#socle-opt-in)).
 
 ## Fonctionnement
 
@@ -20,9 +21,15 @@ déploiements GitOps viendront dans les phases suivantes.
    `Update`. Une réponse sans clé publique valide est refusée.
 2. **Liaison** : l'agent ouvre un WebSocket sortant vers `/api/agents/connect`,
    avec `Authorization: Bearer <agentToken>`, et envoie un battement toutes les
-   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`). En cas de coupure, il
+   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`, `profile`). En cas de coupure, il
    se reconnecte avec un délai croissant : 1 s, 2 s, 4 s… plafonné à 60 s. Le
    délai repart de 1 s après une session réussie.
+   **Profil du cluster** (dès le premier battement, relu toutes les 10 min au plus) :
+   distribution (minikube, Docker Desktop, kind, k3s, rke2, EKS, GKE, AKS ou `unknown`),
+   architectures, CPU et mémoire allouables au total, classes de stockage (celle par défaut),
+   classes d'ingress, et outils déjà présents (Argo CD, cert-manager, Traefik) d'après les
+   groupes d'API. La console s'en sert pour préparer le socle. Un profil illisible n'empêche
+   pas le battement : le dernier connu est renvoyé.
 3. **Instructions signées** : la plateforme peut envoyer
    `{"type":"instruction", "id", "action":"inventory", "nonce", "issuedAt",
    "expiresAt", "signature"}`. L'agent vérifie la signature Ed25519 sur
@@ -46,6 +53,33 @@ invalide arrêtent l'agent. Un Secret de phase 1 déjà enregistré sans
 `signingPublicKey` continue d'envoyer des battements mais refuse les
 instructions avec un avertissement ; il faut le ré-enregistrer pour activer
 l'audit.
+
+## Socle (opt-in)
+
+Le propriétaire du cluster peut autoriser la console à installer le socle devzone,
+en installant l'agent avec `devzonectl agent install --allow-bootstrap`, qui applique
+`deploy/devzone-installer.yaml` : un compte `devzone-installer` (cluster-admin) que
+l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être écrit.
+
+- **Instruction `bootstrap`** : signée comme les autres, ses paramètres
+  (`modules=traefik,harbor`) sont inclus dans la signature (dernière ligne). L'agent
+  répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
+  (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
+- **Installation** : namespace `argocd`, CRD d'Argo CD (attente de leur
+  établissement), reste d'Argo CD depuis `internal/bootstrap/manifests/argocd.yaml`
+  (chart argo-cd épinglé, empreinte vérifiée, rendu par `tools/render-argocd.sh`),
+  puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
+  GitOps, synchronisation automatique.
+- **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
+  cloudnative-pg, kyverno, harbor ; charts officiels aux versions éprouvées par la
+  plateforme. Une instruction ne choisit que parmi ces noms : ni dépôt, ni chart,
+  ni valeur ne viennent de la plateforme.
+- **Suivi** : chaque battement porte `base` : opt-in (`allowed`, vérifié par
+  SelfSubjectAccessReview, au plus une fois par minute), phase (`installing`,
+  `applying`, `done`, `failed` et son erreur) et état de chaque module (`sync`,
+  `health`), lu en lecture seule dans les Applications marquées `devzone.io/module`.
+- **Révocation** : supprimer les objets de `deploy/devzone-installer.yaml`. Les
+  modules déjà installés restent gérés par Argo CD.
 
 ## Format d'inventaire
 
@@ -164,7 +198,9 @@ s'ajoute aux racines système, et son absence n'est pas une erreur.
 ## Sécurité
 
 - **Lecture seule** sur le cluster : `get` et `list` sur `nodes`, `namespaces`, `pods`, `events`, `deployments`
-  (`apps`), `ingresses` (`networking.k8s.io`) et `metrics.k8s.io` (`nodes`, `pods`), plus `get` sur `/version`.
+  (`apps`), `ingresses` et `ingressclasses` (`networking.k8s.io`), `storageclasses` (`storage.k8s.io`),
+  `applications` (`argoproj.io`, état du socle),
+  et `metrics.k8s.io` (`nodes`, `pods`), plus `get` sur `/version`.
   Aucun droit d'écriture sur les ressources du cluster.
 - **Écriture limitée** : `get` et `update` sur le seul Secret `devzone-agent`
   (`resourceNames`), dans le namespace de l'agent.
@@ -172,7 +208,7 @@ s'ajoute aux racines système, et son absence n'est pas une erreur.
   ni affichés. Ils ne figurent que dans le Secret et, pour `agentToken`, dans
   l'en-tête `Authorization` de la liaison. `signingPublicKey` est une clé
   publique rangée dans le Secret pour vérifier les instructions.
-- **Instructions** : liste fermée d'actions (`inventory`), signature Ed25519,
+- **Instructions** : liste fermée d'actions (`inventory`, `bootstrap`), signature Ed25519,
   validité 60 s au plus et nonce à usage unique ; toute instruction invalide
   est refusée et journalisée sans exécution.
 - **Conteneur** : image distroless `nonroot` (UID 65532), système de fichiers

@@ -1,0 +1,189 @@
+package bootstrap
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+)
+
+const (
+	// InstallerServiceAccount : compte créé seulement par « devzonectl agent install --allow-bootstrap ».
+	InstallerServiceAccount = "devzone-installer"
+	allowedCacheFor         = time.Minute
+)
+
+var (
+	crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+)
+
+// Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
+type Kube struct {
+	dyn    dynamic.Interface
+	mapper *restmapper.DeferredDiscoveryRESTMapper
+}
+
+// NewKube prépare les clients impersonant devzone-installer du namespace agentNamespace.
+// Sans l'opt-in, l'API refuse l'impersonation : rien ne peut être écrit.
+func NewKube(cfg *rest.Config, agentNamespace string) (*Kube, error) {
+	imp := rest.CopyConfig(cfg)
+	imp.Impersonate = rest.ImpersonationConfig{
+		UserName: fmt.Sprintf("system:serviceaccount:%s:%s", agentNamespace, InstallerServiceAccount),
+	}
+	dyn, err := dynamic.NewForConfig(imp)
+	if err != nil {
+		return nil, err
+	}
+	disco, err := discovery.NewDiscoveryClientForConfig(imp)
+	if err != nil {
+		return nil, err
+	}
+	return &Kube{dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))}, nil
+}
+
+// EnsureNamespace applique le namespace.
+func (k *Kube) EnsureNamespace(ctx context.Context, name string) error {
+	return k.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": name},
+	}})
+}
+
+// Apply applique l'objet côté serveur ; la découverte est relue si le type vient d'apparaître (CRD).
+func (k *Kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error {
+	gvk := obj.GroupVersionKind()
+	mapping, err := k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if meta.IsNoMatchError(err) {
+		k.mapper.Reset()
+		mapping, err = k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	}
+	if err != nil {
+		return err
+	}
+	var ri dynamic.ResourceInterface = k.dyn.Resource(mapping.Resource)
+	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+		ri = k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace())
+	}
+	_, err = ri.Apply(ctx, obj.GetName(), obj, metav1.ApplyOptions{FieldManager: FieldManager, Force: true})
+	return err
+}
+
+// CRDEstablished lit la condition Established de la CRD.
+func (k *Kube) CRDEstablished(ctx context.Context, name string) (bool, error) {
+	crd, err := k.dyn.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	conds, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		if m["type"] == "Established" && m["status"] == "True" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ModuleStatus : état d'un module, lu dans son Application Argo CD.
+type ModuleStatus struct {
+	Name   string `json:"name"`
+	Sync   string `json:"sync"`
+	Health string `json:"health"`
+}
+
+// Status : état du socle rapporté dans chaque message de vie.
+type Status struct {
+	// Allowed : le propriétaire du cluster a accepté le bootstrap (--allow-bootstrap).
+	Allowed bool           `json:"allowed"`
+	Phase   string         `json:"phase"`
+	Error   string         `json:"error,omitempty"`
+	Modules []ModuleStatus `json:"modules"`
+}
+
+// Reporter lit l'état du socle avec le compte de l'agent (lecture seule) et la phase de l'Installer.
+type Reporter struct {
+	kube      kubernetes.Interface
+	dyn       dynamic.Interface
+	namespace string
+	installer *Installer
+
+	mu        sync.Mutex
+	allowed   bool
+	checkedAt time.Time
+	now       func() time.Time
+}
+
+// NewReporter retourne un Reporter ; installer peut être nil (bootstrap jamais lancé dans ce processus).
+func NewReporter(kube kubernetes.Interface, dyn dynamic.Interface, agentNamespace string, installer *Installer) *Reporter {
+	return &Reporter{kube: kube, dyn: dyn, namespace: agentNamespace, installer: installer, now: time.Now}
+}
+
+// Allowed vérifie (au plus une fois par minute) que l'agent peut impersonner devzone-installer.
+func (r *Reporter) Allowed(ctx context.Context) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.checkedAt.IsZero() && r.now().Sub(r.checkedAt) < allowedCacheFor {
+		return r.allowed
+	}
+	review, err := r.kube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Verb: "impersonate", Resource: "serviceaccounts", Namespace: r.namespace, Name: InstallerServiceAccount,
+		}},
+	}, metav1.CreateOptions{})
+	r.allowed = err == nil && review.Status.Allowed
+	r.checkedAt = r.now()
+	return r.allowed
+}
+
+// Status renvoie l'état du socle : opt-in, phase, et état des Applications créées par l'agent.
+// Sans Argo CD (pas encore installé), la liste des modules est vide.
+func (r *Reporter) Status(ctx context.Context) *Status {
+	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
+	if r.installer != nil {
+		st.Phase, st.Error, _ = r.installer.State()
+	}
+	list, err := r.dyn.Resource(appResource).Namespace(ArgoNamespace).List(ctx, metav1.ListOptions{LabelSelector: ModuleLabel})
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !apierrors.IsForbidden(err) {
+			st.Error = firstNonEmpty(st.Error, "applications unreadable")
+		}
+		return st
+	}
+	for _, app := range list.Items {
+		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
+		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
+		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health})
+	}
+	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
+		st.Phase = PhaseDone
+	}
+	return st
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// Start lance l'installation du socle ; sans Installer, rien ne peut être installé.
+func (r *Reporter) Start(ctx context.Context, modules []Module) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Start(ctx, modules)
+}

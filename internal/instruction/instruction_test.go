@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,4 +140,42 @@ func laterTime(t *testing.T, ins Instruction) time.Time {
 		t.Fatalf("date: %v", err)
 	}
 	return parsed
+}
+
+func TestParamsAreSignedAndBounded(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVerifier(base64.RawURLEncoding.EncodeToString(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	sign := func(nonce, params string) Instruction {
+		ins := Instruction{Type: TypeInstruction, ID: "b1", Action: ActionBootstrap, Nonce: nonce, Params: params,
+			IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(MaxTTL).Format(time.RFC3339Nano)}
+		ins.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, Canonical(ins)))
+		return ins
+	}
+
+	if err := v.VerifyAt(sign("n1", "modules=traefik"), now); err != nil {
+		t.Errorf("signed bootstrap refused: %v", err)
+	}
+	tampered := sign("n2", "modules=traefik")
+	tampered.Params = "modules=harbor"
+	if err := v.VerifyAt(tampered, now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("tampered params: err = %v, want ErrInvalid", err)
+	}
+	if err := v.VerifyAt(sign("n3", strings.Repeat("a", MaxParams+1)), now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("params too long: err = %v", err)
+	}
+	if err := v.VerifyAt(sign("n4", "modules=a\nb"), now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("params with a newline: err = %v", err)
+	}
+	// An instruction without params keeps its former signed bytes.
+	plain := Instruction{ID: "i", Action: ActionInventory, Nonce: "n", IssuedAt: "a", ExpiresAt: "b"}
+	if string(Canonical(plain)) != "i\ninventory\nn\na\nb" {
+		t.Errorf("canonical without params changed: %q", Canonical(plain))
+	}
 }
