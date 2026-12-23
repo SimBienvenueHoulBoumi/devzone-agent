@@ -75,6 +75,8 @@ type heartbeat struct {
 	KubeVersion  string         `json:"kubeVersion"`
 	Nodes        []cluster.Node `json:"nodes"`
 	AgentVersion string         `json:"agentVersion"`
+	// Profile is the cluster profile (#28): sent from the first heartbeat on, so the platform detects the cluster on connection.
+	Profile *cluster.Profile `json:"profile,omitempty"`
 }
 
 // New validates Config and prepares the link. The platform's HTTP(S) URL
@@ -202,6 +204,7 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mut
 		KubeVersion:  snap.KubeVersion,
 		Nodes:        snap.Nodes,
 		AgentVersion: l.cfg.AgentVersion,
+		Profile:      snap.Profile,
 	})
 	if err != nil {
 		return false, fmt.Errorf("encode heartbeat: %w", err)

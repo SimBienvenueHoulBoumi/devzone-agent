@@ -24,8 +24,11 @@ const testToken = "agent-token-secret-789"
 // fakeCollector provides a fixed cluster state.
 type fakeCollector struct{}
 
+// testProfile is the profile the fake collector reports: it must travel with every heartbeat (#28).
+var testProfile = &cluster.Profile{Distribution: "kind", Architectures: []string{"amd64"}, StorageClasses: []cluster.StorageClass{}, IngressClasses: []cluster.IngressClass{}}
+
 func (fakeCollector) Snapshot(context.Context) (cluster.Snapshot, error) {
-	return cluster.Snapshot{KubeVersion: "v1.31.2", Nodes: []cluster.Node{{Name: "n1", Ready: true}}}, nil
+	return cluster.Snapshot{KubeVersion: "v1.31.2", Nodes: []cluster.Node{{Name: "n1", Ready: true}}, Profile: testProfile}, nil
 }
 
 // fakeClock records requested delays. When cancelAt delays have been requested,
@@ -122,6 +125,7 @@ func TestHeartbeatsReceivedWithAuth(t *testing.T) {
 				KubeVersion:  "v1.31.2",
 				Nodes:        []cluster.Node{{Name: "n1", Ready: true}},
 				AgentVersion: "test-version",
+				Profile:      testProfile,
 			}
 			if !reflect.DeepEqual(hb, want) {
 				t.Errorf("heartbeat = %+v, want %+v", hb, want)

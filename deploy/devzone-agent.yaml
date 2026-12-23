@@ -33,7 +33,11 @@ rules:
     resources: ["deployments"]
     verbs: ["get", "list"]
   - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
+    resources: ["ingresses", "ingressclasses"]
+    verbs: ["get", "list"]
+  # Profil du cluster (#28) : classes de stockage, pour préparer le socle depuis la console.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
     verbs: ["get", "list"]
   - apiGroups: ["metrics.k8s.io"]
     resources: ["nodes", "pods"]

@@ -20,9 +20,15 @@ déploiements GitOps viendront dans les phases suivantes.
    `Update`. Une réponse sans clé publique valide est refusée.
 2. **Liaison** : l'agent ouvre un WebSocket sortant vers `/api/agents/connect`,
    avec `Authorization: Bearer <agentToken>`, et envoie un battement toutes les
-   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`). En cas de coupure, il
+   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`, `profile`). En cas de coupure, il
    se reconnecte avec un délai croissant : 1 s, 2 s, 4 s… plafonné à 60 s. Le
    délai repart de 1 s après une session réussie.
+   **Profil du cluster** (dès le premier battement, relu toutes les 10 min au plus) :
+   distribution (minikube, Docker Desktop, kind, k3s, rke2, EKS, GKE, AKS ou `unknown`),
+   architectures, CPU et mémoire allouables au total, classes de stockage (celle par défaut),
+   classes d'ingress, et outils déjà présents (Argo CD, cert-manager, Traefik) d'après les
+   groupes d'API. La console s'en sert pour préparer le socle. Un profil illisible n'empêche
+   pas le battement : le dernier connu est renvoyé.
 3. **Instructions signées** : la plateforme peut envoyer
    `{"type":"instruction", "id", "action":"inventory", "nonce", "issuedAt",
    "expiresAt", "signature"}`. L'agent vérifie la signature Ed25519 sur
@@ -164,7 +170,8 @@ s'ajoute aux racines système, et son absence n'est pas une erreur.
 ## Sécurité
 
 - **Lecture seule** sur le cluster : `get` et `list` sur `nodes`, `namespaces`, `pods`, `events`, `deployments`
-  (`apps`), `ingresses` (`networking.k8s.io`) et `metrics.k8s.io` (`nodes`, `pods`), plus `get` sur `/version`.
+  (`apps`), `ingresses` et `ingressclasses` (`networking.k8s.io`), `storageclasses` (`storage.k8s.io`)
+  et `metrics.k8s.io` (`nodes`, `pods`), plus `get` sur `/version`.
   Aucun droit d'écriture sur les ressources du cluster.
 - **Écriture limitée** : `get` et `update` sur le seul Secret `devzone-agent`
   (`resourceNames`), dans le namespace de l'agent.
