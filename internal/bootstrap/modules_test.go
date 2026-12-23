@@ -176,3 +176,50 @@ func TestRunAppliesTheSelfSignedIssuerAfterCertManager(t *testing.T) {
 		t.Errorf("last applied = %q", last)
 	}
 }
+
+func TestRunPreparesMonitoringWithAGeneratedGrafanaAdmin(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, err := ParseRequest("modules=traefik,monitoring;domain=example.org")
+	if err != nil {
+		t.Fatalf("ParseRequest: %v", err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	admin := rec.secrets["monitoring/grafana-admin"]
+	if admin["admin-user"] != grafanaAdminUser || len(admin["admin-password"]) < 24 {
+		t.Errorf("grafana admin = %v", admin)
+	}
+	if last := rec.applied[len(rec.applied)-1]; last != "Application/devzone-monitoring" {
+		t.Errorf("last applied = %q", last)
+	}
+	if _, err := ParseRequest("modules=monitoring;domain=example.org"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("monitoring without traefik: err = %v", err)
+	}
+}
+
+func TestMonitoringValuesPublishGrafanaWithTheGeneratedAdmin(t *testing.T) {
+	m, _ := lookup("monitoring")
+	app := Application(m, Request{Domain: "example.org", Issuer: IssuerSelfSigned})
+	values := func(path ...string) []string {
+		return append([]string{"spec", "source", "helm", "valuesObject"}, path...)
+	}
+	hosts, _, _ := unstructured.NestedStringSlice(app.Object, values("grafana", "ingress", "hosts")...)
+	if len(hosts) != 1 || hosts[0] != "grafana.example.org" {
+		t.Errorf("grafana hosts = %v", hosts)
+	}
+	secret, _, _ := unstructured.NestedString(app.Object, values("grafana", "admin", "existingSecret")...)
+	if secret != "grafana-admin" {
+		t.Errorf("grafana admin secret = %q", secret)
+	}
+	for _, component := range []string{"alertmanager", "kubeEtcd", "kubeScheduler", "kubeControllerManager", "kubeProxy"} {
+		if on, _, _ := unstructured.NestedBool(app.Object, values(component, "enabled")...); on {
+			t.Errorf("%s enabled", component)
+		}
+	}
+	if tls, _, _ := unstructured.NestedSlice(app.Object, values("grafana", "ingress", "tls")...); len(tls) != 1 {
+		t.Errorf("grafana tls with the self-signed issuer = %v", tls)
+	}
+}
