@@ -21,6 +21,10 @@ const (
 	ActionBootstrap = "bootstrap"
 	// TypeBootstrap is the bootstrap response type.
 	TypeBootstrap = "bootstrap"
+	// ActionRemoveModule asks to remove one base module (#37); its params name the module.
+	ActionRemoveModule = "remove-module"
+	// TypeRemoveModule is the remove-module response type.
+	TypeRemoveModule = "remove-module"
 	// MaxParams bounds the signed parameters of an instruction.
 	MaxParams = 1024
 	// MaxTTL bounds an instruction's validity: a signed instruction must not stay usable indefinitely.
@@ -46,7 +50,7 @@ type Instruction struct {
 	Nonce     string `json:"nonce"`
 	IssuedAt  string `json:"issuedAt"`
 	ExpiresAt string `json:"expiresAt"`
-	// Params are the action's parameters, signed with the rest (bootstrap: "modules=a,b").
+	// Params are the action's parameters, signed with the rest (bootstrap: "modules=a,b"; remove-module: "module=a").
 	Params    string `json:"params,omitempty"`
 	Signature string `json:"signature"`
 }
@@ -114,7 +118,7 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory, ActionBootstrap:
+	case ActionInventory, ActionBootstrap, ActionRemoveModule:
 	default:
 		return ErrUnsupportedAction
 	}

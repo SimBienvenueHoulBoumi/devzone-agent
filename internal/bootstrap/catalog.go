@@ -4,8 +4,10 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -19,7 +21,31 @@ type Module struct {
 	Namespace   string
 	MemoryBytes int64
 	Values      map[string]any
+	// Requires : modules à demander dans la même instruction (installés avant, dans l'ordre du catalogue).
+	Requires []string
+	// NeedsDomain : le module publie une adresse sous le domaine signé (domain=…).
+	NeedsDomain bool
+	// values calcule les valeurs dépendant de la demande (domaine, émetteur) ; fusionnées avec Values.
+	values func(req Request) map[string]any
+	// prepare applique ce que le chart attend déjà présent (namespace, secrets générés, base) ; avant l'Application.
+	prepare func(ctx context.Context, in *Installer, req Request) error
 }
+
+// Request est une demande de bootstrap signée : modules du catalogue, domaine et émetteur de certificats.
+type Request struct {
+	Modules []Module
+	Domain  string
+	Issuer  string
+}
+
+// IssuerSelfSigned : émetteur cert-manager autosigné créé par l'agent (seule valeur admise).
+const IssuerSelfSigned = "selfsigned"
+
+// domainRe : nom DNS en minuscules, au moins deux étiquettes RFC 1123.
+var domainRe = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// ErrInvalidRequest : domaine, émetteur, dépendance ou clé de paramètre invalide.
+var ErrInvalidRequest = errors.New("invalid bootstrap request")
 
 const mi = int64(1) << 20
 
@@ -54,6 +80,21 @@ var catalog = []Module{
 			"externalURL": "http://harbor.harbor.svc",
 		},
 	},
+	// Zitadel : version du rôle identity ; base CloudNativePG et secrets préparés par l'agent (zitadel.go).
+	{
+		Name: "zitadel", RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: "10.5.0",
+		Namespace: "zitadel", MemoryBytes: 1536 * mi,
+		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
+		values: zitadelValues, prepare: zitadelPrepare,
+	},
+	// Nexus CE : pas de chart officiel CE (nxrm-ha impose la licence Pro) ; chart communautaire maintenu,
+	// base H2 embarquée, mot de passe root généré par l'agent (nexus.go).
+	{
+		Name: "nexus", RepoURL: "https://stevehipwell.github.io/helm-charts/", Chart: "nexus3", Version: "5.28.0",
+		Namespace: "nexus", MemoryBytes: 3072 * mi,
+		Requires: []string{"traefik"}, NeedsDomain: true,
+		values: nexusValues, prepare: nexusPrepare,
+	},
 }
 
 // ErrUnknownModule : un module hors catalogue a été demandé.
@@ -66,27 +107,91 @@ func Catalog() []Module {
 	return out
 }
 
-// ParseModules lit les paramètres signés « modules=a,b » et renvoie les modules du catalogue, sans doublon.
-// Une liste vide est permise : Argo CD seul.
+// ParseModules lit les paramètres signés et ne renvoie que les modules (voir ParseRequest).
 func ParseModules(params string) ([]Module, error) {
-	value, ok := strings.CutPrefix(params, "modules=")
+	req, err := ParseRequest(params)
+	return req.Modules, err
+}
+
+// ParseRequest lit les paramètres signés « modules=a,b[;domain=d][;issuer=selfsigned] ».
+// Modules du catalogue sans doublon, rangés dans l'ordre du catalogue (dépendances d'abord) ; une liste vide
+// est permise (Argo CD seul). Refus : clé inconnue ou répétée, domaine invalide ou manquant pour un module qui
+// en a besoin, émetteur hors liste, dépendance absente de la demande.
+func ParseRequest(params string) (Request, error) {
+	parts := strings.Split(params, ";")
+	value, ok := strings.CutPrefix(parts[0], "modules=")
 	if !ok {
-		return nil, fmt.Errorf("params: expected modules=…")
+		return Request{}, fmt.Errorf("params: expected modules=…")
 	}
-	var out []Module
-	seen := map[string]bool{}
+	var req Request
+	seenKey := map[string]bool{}
+	for _, part := range parts[1:] {
+		key, val, _ := strings.Cut(part, "=")
+		if seenKey[key] {
+			return Request{}, fmt.Errorf("%w: repeated %q", ErrInvalidRequest, key)
+		}
+		seenKey[key] = true
+		switch key {
+		case "domain":
+			if len(val) > 253 || !domainRe.MatchString(val) {
+				return Request{}, fmt.Errorf("%w: domain", ErrInvalidRequest)
+			}
+			req.Domain = val
+		case "issuer":
+			if val != IssuerSelfSigned {
+				return Request{}, fmt.Errorf("%w: issuer", ErrInvalidRequest)
+			}
+			req.Issuer = val
+		default:
+			return Request{}, fmt.Errorf("%w: unknown key %q", ErrInvalidRequest, key)
+		}
+	}
+	chosen := map[string]bool{}
 	for _, name := range strings.Split(value, ",") {
-		if name == "" || seen[name] {
+		if name == "" || chosen[name] {
 			continue
 		}
-		m, found := lookup(name)
-		if !found {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownModule, name)
+		if _, found := lookup(name); !found {
+			return Request{}, fmt.Errorf("%w: %q", ErrUnknownModule, name)
 		}
-		seen[name] = true
-		out = append(out, m)
+		chosen[name] = true
 	}
-	return out, nil
+	for _, m := range catalog {
+		if !chosen[m.Name] {
+			continue
+		}
+		for _, dep := range m.Requires {
+			if !chosen[dep] {
+				return Request{}, fmt.Errorf("%w: %s requires %s", ErrInvalidRequest, m.Name, dep)
+			}
+		}
+		if m.NeedsDomain && req.Domain == "" {
+			return Request{}, fmt.Errorf("%w: %s requires a domain", ErrInvalidRequest, m.Name)
+		}
+		req.Modules = append(req.Modules, m)
+	}
+	if req.Issuer != "" && !chosen["cert-manager"] {
+		return Request{}, fmt.Errorf("%w: issuer requires cert-manager", ErrInvalidRequest)
+	}
+	return req, nil
+}
+
+// Host : adresse publiée d'un module sous le domaine de la demande.
+func (r Request) Host(module string) string {
+	return module + "." + r.Domain
+}
+
+// ParseModule lit le paramètre signé « module=a » et renvoie ce module du catalogue.
+func ParseModule(params string) (Module, error) {
+	name, ok := strings.CutPrefix(params, "module=")
+	if !ok || name == "" {
+		return Module{}, fmt.Errorf("params: expected module=…")
+	}
+	m, found := lookup(name)
+	if !found {
+		return Module{}, fmt.Errorf("%w: %q", ErrUnknownModule, name)
+	}
+	return m, nil
 }
 
 func lookup(name string) (Module, bool) {

@@ -170,6 +170,12 @@ func TestParamsAreSignedAndBounded(t *testing.T) {
 	if err := v.VerifyAt(sign("n3", strings.Repeat("a", MaxParams+1)), now); !errors.Is(err, ErrInvalid) {
 		t.Errorf("params too long: err = %v", err)
 	}
+	removal := sign("n5", "module=harbor")
+	removal.Action = ActionRemoveModule
+	removal.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, Canonical(removal)))
+	if err := v.VerifyAt(removal, now); err != nil {
+		t.Errorf("signed remove-module refused: %v", err)
+	}
 	if err := v.VerifyAt(sign("n4", "modules=a\nb"), now); !errors.Is(err, ErrInvalid) {
 		t.Errorf("params with a newline: err = %v", err)
 	}

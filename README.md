@@ -65,15 +65,32 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   (`modules=traefik,harbor`) sont inclus dans la signature (dernière ligne). L'agent
   répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
   (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
+- **Instruction `remove-module`** : paramètre signé `module=harbor` (catalogue seul).
+  L'agent supprime l'Application `devzone-harbor` ; le finalizer d'Argo CD retire
+  ensuite les ressources du module. Mêmes refus que `bootstrap` ; une Application
+  déjà absente est acceptée.
 - **Installation** : namespace `argocd`, CRD d'Argo CD (attente de leur
   établissement), reste d'Argo CD depuis `internal/bootstrap/manifests/argocd.yaml`
   (chart argo-cd épinglé, empreinte vérifiée, rendu par `tools/render-argocd.sh`),
   puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
   GitOps, synchronisation automatique.
 - **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
-  cloudnative-pg, kyverno, harbor ; charts officiels aux versions éprouvées par la
-  plateforme. Une instruction ne choisit que parmi ces noms : ni dépôt, ni chart,
-  ni valeur ne viennent de la plateforme.
+  cloudnative-pg, kyverno, harbor, zitadel, nexus ; charts aux versions éprouvées
+  par la plateforme (Nexus CE : chart communautaire `stevehipwell/nexus3`, le chart
+  officiel imposant la licence Pro). Une instruction ne choisit que parmi ces noms :
+  ni dépôt, ni chart, ni valeur ne viennent de la plateforme.
+- **Domaine et émetteur** : `modules=…;domain=devzone.example.org;issuer=selfsigned`
+  (les deux clés sont facultatives, une seule ligne signée). Zitadel et Nexus
+  exigent un domaine (`zitadel.<domaine>`, `nexus.<domaine>`) ; `issuer=selfsigned`
+  crée le ClusterIssuer `devzone-selfsigned` et active le TLS des ingress (exige
+  cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus ← traefik.
+  Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
+  donnent `invalid_modules`. Les modules s'installent dans l'ordre du catalogue.
+- **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
+  Zitadel, comptes d'administration, tirés par `crypto/rand` et écrits dans des
+  Secrets créés seulement s'ils manquent (jamais réécrits). Ils ne quittent pas le
+  cluster : ni journal, ni battement, ni réponse. Le propriétaire lit les accès avec
+  `kubectl -n zitadel get secret zitadel-admin` et `kubectl -n nexus get secret nexus-root`.
 - **Suivi** : chaque battement porte `base` : opt-in (`allowed`, vérifié par
   SelfSubjectAccessReview, au plus une fois par minute), phase (`installing`,
   `applying`, `done`, `failed` et son erreur) et état de chaque module (`sync`,
@@ -160,6 +177,42 @@ scope, nom, sujet, unité puis valeur).
 
 ## Installation
 
+### Avec devzonectl (recommandé)
+
+`devzonectl` autonome (`cmd/devzonectl`) ne porte que les commandes `agent` et
+applique les manifestes de `deploy/` avec client-go : il suffit du kubeconfig du
+cluster, sans kubectl. Installation en une ligne, somme SHA-256 vérifiée :
+
+```sh
+# macOS, Linux (installé dans ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/SimBienvenueHoulBoumi/devzone-agent/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (installé dans %LOCALAPPDATA%\devzone\bin, ajouté au PATH utilisateur)
+irm https://raw.githubusercontent.com/SimBienvenueHoulBoumi/devzone-agent/main/scripts/install.ps1 | iex
+```
+
+Puis la commande affichée par la console (jeton à usage unique) :
+
+```sh
+devzonectl agent install --platform https://devzone.example --token <jeton>
+```
+
+- `--token -` lit le jeton sur l'entrée standard (il n'apparaît alors dans
+  aucun argument de processus) ; il est écrit directement dans le Secret.
+- `--context`, `--kubeconfig` : cluster cible (défaut : contexte courant).
+- `--version` : version de l'agent, par défaut celle de devzonectl.
+- `--ca-file` : autorité locale de la plateforme (optionnelle).
+- `--allow-bootstrap` : opt-in au socle ; plus tard `devzonectl agent
+  allow-bootstrap` ou `revoke-bootstrap`.
+- `--wait 2m` : attend le démarrage de l'agent (`0s` n'attend pas).
+
+Chaque étape est affichée : contexte, jeton rangé, manifeste appliqué, agent
+démarré. `DEVZONECTL_VERSION=vX.Y.Z` épingle la version installée par les scripts.
+
+### À la main
+
 1. Créer le jeton d'enregistrement dans la console (superadmin, « Nouveau
    cluster »).
 2. Appliquer le manifeste, en remplaçant d'abord `<version>` par le tag publié
@@ -245,5 +298,9 @@ anglais. La documentation (ce README) reste en français. Avant chaque push,
   workflow) : `gh workflow run image.yml -f tag=vX.Y.Z`.
 - La visibilité publique du paquet se règle une fois, dans les réglages du
   paquet sur GitHub.
+- `devzonectl` autonome : `.github/workflows/devzonectl.yml` attache à la
+  release de chaque tag les archives `devzonectl_<os>_<arch>` (darwin, linux,
+  windows ; amd64, arm64), `SHA256SUMS` et une attestation de provenance
+  (`scripts/build-devzonectl.sh`, reproductible en local).
 - Les releases suivent le flux develop vers main ; infra-ansible épingle la
   version installée (`agent_version`).

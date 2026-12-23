@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"sync"
 	"time"
@@ -27,8 +28,9 @@ const (
 )
 
 var (
-	crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	appResource = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	crdResource    = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource    = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	secretResource = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -95,6 +97,43 @@ func (k *Kube) CRDEstablished(ctx context.Context, name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// GetSecret lit un Secret et décode ses données ; absent, found est faux.
+func (k *Kube) GetSecret(ctx context.Context, namespace, name string) (map[string]string, bool, error) {
+	obj, err := k.dyn.Resource(secretResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	raw, _, _ := unstructured.NestedStringMap(obj.Object, "data")
+	out := make(map[string]string, len(raw))
+	for key, value := range raw {
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return nil, false, fmt.Errorf("secret %s/%s: key %s not base64", namespace, name, key)
+		}
+		out[key] = string(decoded)
+	}
+	return out, true, nil
+}
+
+// CreateSecret crée le Secret (Create, jamais Apply : un Secret existant n'est pas réécrit).
+func (k *Kube) CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error {
+	_, err := k.dyn.Resource(secretResource).Namespace(obj.GetNamespace()).Create(ctx, obj, metav1.CreateOptions{FieldManager: FieldManager})
+	return err
+}
+
+// DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
+func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
+	policy := metav1.DeletePropagationForeground
+	err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // ModuleStatus : état d'un module, lu dans son Application Argo CD.
@@ -180,10 +219,18 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// Start lance l'installation du socle ; sans Installer, rien ne peut être installé.
-func (r *Reporter) Start(ctx context.Context, modules []Module) error {
+// Remove retire un module du socle ; sans Installer, rien ne peut être retiré.
+func (r *Reporter) Remove(ctx context.Context, m Module) error {
 	if r.installer == nil {
 		return ErrBusy
 	}
-	return r.installer.Start(ctx, modules)
+	return r.installer.Remove(ctx, m)
+}
+
+// Start lance l'installation du socle ; sans Installer, rien ne peut être installé.
+func (r *Reporter) Start(ctx context.Context, req Request) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Start(ctx, req)
 }

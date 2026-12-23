@@ -24,9 +24,17 @@ const (
 	ModuleLabel = "devzone.io/module"
 	// FieldManager : gestionnaire des champs posés par l'agent (application côté serveur).
 	FieldManager = "devzone-agent"
-	crdWait      = 2 * time.Minute
+	// ManagedLabel marque les Secrets générés par l'agent.
+	ManagedLabel = "devzone.io/generated"
+	// SelfSignedIssuer : ClusterIssuer cert-manager créé quand la demande choisit issuer=selfsigned.
+	SelfSignedIssuer = "devzone-selfsigned"
+	crdWait          = 2 * time.Minute
+	// dependencyWait borne l'attente d'une CRD qu'Argo CD installe avec un module dépendance (cnpg, cert-manager).
+	dependencyWait = 8 * time.Minute
 	// runTimeout borne une installation complète ; elle ne dépend pas de la session du lien.
-	runTimeout = 10 * time.Minute
+	runTimeout = 20 * time.Minute
+	// clusterIssuerCRD : CRD de cert-manager attendue avant l'émetteur autosigné.
+	clusterIssuerCRD = "clusterissuers.cert-manager.io"
 )
 
 // Phases du socle, rapportées dans chaque message de vie.
@@ -49,6 +57,12 @@ type Cluster interface {
 	Apply(ctx context.Context, obj *unstructured.Unstructured) error
 	// CRDEstablished indique si la CRD nommée est établie.
 	CRDEstablished(ctx context.Context, name string) (bool, error)
+	// GetSecret lit un Secret ; found est faux s'il est absent.
+	GetSecret(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
+	// CreateSecret crée un Secret ; il n'en remplace jamais un existant.
+	CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error
+	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
+	DeleteApplication(ctx context.Context, name string) error
 }
 
 // Installer installe le socle, une fois à la fois, et garde la phase courante pour les messages de vie.
@@ -68,20 +82,20 @@ func NewInstaller(cluster Cluster) *Installer {
 }
 
 // Start lance l'installation en arrière-plan ; ErrBusy si une installation est en cours.
-func (in *Installer) Start(ctx context.Context, modules []Module) error {
+func (in *Installer) Start(ctx context.Context, req Request) error {
 	in.mu.Lock()
 	if in.phase == PhaseInstalling || in.phase == PhaseApplying {
 		in.mu.Unlock()
 		return ErrBusy
 	}
 	in.phase, in.failure = PhaseInstalling, ""
-	in.modules = names(modules)
+	in.modules = names(req.Modules)
 	in.mu.Unlock()
 	// Pourquoi WithoutCancel : une coupure du lien ne doit pas laisser Argo CD à moitié installé.
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runTimeout)
 	go func() {
 		defer cancel()
-		err := in.Run(runCtx, modules)
+		err := in.Run(runCtx, req)
 		in.mu.Lock()
 		defer in.mu.Unlock()
 		if err != nil {
@@ -93,9 +107,27 @@ func (in *Installer) Start(ctx context.Context, modules []Module) error {
 	return nil
 }
 
+// Remove supprime l'Application du module ; le finalizer d'Argo CD retire ensuite ses ressources.
+// Refusé (ErrBusy) pendant une installation, qui pourrait la recréer.
+func (in *Installer) Remove(ctx context.Context, m Module) error {
+	in.mu.Lock()
+	busy := in.phase == PhaseInstalling || in.phase == PhaseApplying
+	in.mu.Unlock()
+	if busy {
+		return ErrBusy
+	}
+	return in.cluster.DeleteApplication(ctx, ApplicationName(m))
+}
+
+// ApplicationName : nom de l'Application Argo CD d'un module.
+func ApplicationName(m Module) string {
+	return "devzone-" + m.Name
+}
+
 // Run installe Argo CD puis les Applications des modules ; appelée par Start, exposée pour les tests.
-// Ordre : namespace, CRD, attente de leur établissement, reste d'Argo CD, Applications.
-func (in *Installer) Run(ctx context.Context, modules []Module) error {
+// Ordre : namespace, CRD, attente de leur établissement, reste d'Argo CD, puis par module (ordre du catalogue) :
+// préparation (namespace, secrets générés, base) et Application ; l'émetteur autosigné suit cert-manager.
+func (in *Installer) Run(ctx context.Context, req Request) error {
 	objs, err := decode(argocdManifest)
 	if err != nil {
 		return fmt.Errorf("argo cd manifest: %w", err)
@@ -112,7 +144,7 @@ func (in *Installer) Run(ctx context.Context, modules []Module) error {
 			crds = append(crds, o.GetName())
 		}
 	}
-	if err := in.waitCRDs(ctx, crds); err != nil {
+	if err := in.waitCRDs(ctx, crds, crdWait); err != nil {
 		return err
 	}
 	for _, o := range objs {
@@ -124,10 +156,37 @@ func (in *Installer) Run(ctx context.Context, modules []Module) error {
 		}
 	}
 	in.setPhase(PhaseApplying)
-	for _, m := range modules {
-		if err := in.cluster.Apply(ctx, Application(m)); err != nil {
+	for _, m := range req.Modules {
+		if m.prepare != nil {
+			if err := m.prepare(ctx, in, req); err != nil {
+				return fmt.Errorf("prepare %s: %w", m.Name, err)
+			}
+		}
+		if err := in.cluster.Apply(ctx, Application(m, req)); err != nil {
 			return fmt.Errorf("application %s: %w", m.Name, err)
 		}
+		if m.Name == "cert-manager" && req.Issuer == IssuerSelfSigned {
+			if err := in.applySelfSignedIssuer(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// applySelfSignedIssuer attend la CRD de cert-manager puis applique l'émetteur autosigné.
+func (in *Installer) applySelfSignedIssuer(ctx context.Context) error {
+	if err := in.waitCRDs(ctx, []string{clusterIssuerCRD}, dependencyWait); err != nil {
+		return err
+	}
+	err := in.cluster.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cert-manager.io/v1",
+		"kind":       "ClusterIssuer",
+		"metadata":   map[string]any{"name": SelfSignedIssuer},
+		"spec":       map[string]any{"selfSigned": map[string]any{}},
+	}})
+	if err != nil {
+		return fmt.Errorf("cluster issuer: %w", err)
 	}
 	return nil
 }
@@ -145,8 +204,8 @@ func (in *Installer) setPhase(p string) {
 	in.mu.Unlock()
 }
 
-func (in *Installer) waitCRDs(ctx context.Context, crds []string) error {
-	deadline := time.Now().Add(crdWait)
+func (in *Installer) waitCRDs(ctx context.Context, crds []string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
 	for _, name := range crds {
 		for {
 			ok, err := in.cluster.CRDEstablished(ctx, name)
@@ -165,21 +224,31 @@ func (in *Installer) waitCRDs(ctx context.Context, crds []string) error {
 	return nil
 }
 
-// Application construit l'Application Argo CD d'un module : chart officiel épinglé, synchronisation automatique.
-func Application(m Module) *unstructured.Unstructured {
+// Application construit l'Application Argo CD d'un module : chart épinglé, synchronisation automatique avec
+// reprises (un chart lancé avant sa base se rétablit). Les valeurs fixes et celles de la demande sont fusionnées.
+func Application(m Module, req Request) *unstructured.Unstructured {
 	source := map[string]any{
 		"repoURL":        m.RepoURL,
 		"chart":          m.Chart,
 		"targetRevision": m.Version,
 	}
-	if len(m.Values) > 0 {
-		source["helm"] = map[string]any{"valuesObject": m.Values}
+	values := map[string]any{}
+	for k, v := range m.Values {
+		values[k] = v
+	}
+	if m.values != nil {
+		for k, v := range m.values(req) {
+			values[k] = v
+		}
+	}
+	if len(values) > 0 {
+		source["helm"] = map[string]any{"valuesObject": values}
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",
 		"metadata": map[string]any{
-			"name":       "devzone-" + m.Name,
+			"name":       ApplicationName(m),
 			"namespace":  ArgoNamespace,
 			"labels":     map[string]any{ModuleLabel: m.Name},
 			"finalizers": []any{"resources-finalizer.argocd.argoproj.io"},
@@ -194,6 +263,10 @@ func Application(m Module) *unstructured.Unstructured {
 			"syncPolicy": map[string]any{
 				"automated":   map[string]any{"prune": true, "selfHeal": true},
 				"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"},
+				"retry": map[string]any{
+					"limit":   int64(10),
+					"backoff": map[string]any{"duration": "30s", "factor": int64(2), "maxDuration": "5m"},
+				},
 			},
 		},
 	}}

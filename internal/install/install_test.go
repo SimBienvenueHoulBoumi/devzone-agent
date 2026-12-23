@@ -1,0 +1,205 @@
+package install
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// fakeCluster records what the install does, in order.
+type fakeCluster struct {
+	steps     []string
+	secrets   map[string][]byte
+	configs   map[string]string
+	readyIn   int
+	failApply string
+}
+
+func newFake() *fakeCluster {
+	return &fakeCluster{secrets: map[string][]byte{}, configs: map[string]string{}}
+}
+
+func (f *fakeCluster) Apply(_ context.Context, o *unstructured.Unstructured) error {
+	if o.GetName() == f.failApply {
+		return errors.New("boom")
+	}
+	f.steps = append(f.steps, "apply "+o.GetKind()+"/"+o.GetName())
+	return nil
+}
+
+func (f *fakeCluster) Delete(_ context.Context, o *unstructured.Unstructured) error {
+	f.steps = append(f.steps, "delete "+o.GetKind()+"/"+o.GetName())
+	return nil
+}
+
+func (f *fakeCluster) UpsertSecretKey(_ context.Context, ns, name, key string, value []byte) error {
+	f.steps = append(f.steps, "secret "+ns+"/"+name)
+	f.secrets[key] = value
+	return nil
+}
+
+func (f *fakeCluster) UpsertConfigMapKey(_ context.Context, ns, name, key, value string) error {
+	f.steps = append(f.steps, "configmap "+ns+"/"+name)
+	f.configs[key] = value
+	return nil
+}
+
+func (f *fakeCluster) DeploymentReady(context.Context, string, string) (bool, error) {
+	if f.readyIn > 0 {
+		f.readyIn--
+		return false, nil
+	}
+	return true, nil
+}
+
+func noSleep(t *testing.T) {
+	t.Helper()
+	saved := sleep
+	sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { sleep = saved })
+}
+
+func opts() Options {
+	return Options{Context: "lab", Platform: "https://devzone.example", Version: "v1.2.3", Token: "secret-token"}
+}
+
+func TestRenderPinsTheImageAndThePlatform(t *testing.T) {
+	objs, err := Render("v1.2.3", "https://devzone.example")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	var found bool
+	for _, o := range objs {
+		if o.GetKind() != "Deployment" {
+			continue
+		}
+		found = true
+		containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		ctr := containers[0].(map[string]any)
+		if ctr["image"] != ImageRepo+":v1.2.3" {
+			t.Errorf("image = %v", ctr["image"])
+		}
+		var platform any
+		for _, e := range ctr["env"].([]any) {
+			if v := e.(map[string]any); v["name"] == "PLATFORM_URL" {
+				platform = v["value"]
+			}
+		}
+		if platform != "https://devzone.example" {
+			t.Errorf("PLATFORM_URL = %v", platform)
+		}
+	}
+	if !found {
+		t.Fatal("no Deployment in the manifest")
+	}
+	if _, err := Render("latest", "https://devzone.example"); err == nil {
+		t.Error("Render accepted a non-release version")
+	}
+	if _, err := Render("v1.2.3", "http://devzone.example"); err == nil {
+		t.Error("Render accepted a non-https platform")
+	}
+}
+
+func TestRunOrdersTheStepsAndKeepsTheTokenOutOfTheOutput(t *testing.T) {
+	noSleep(t)
+	f := newFake()
+	f.readyIn = 2
+	var out bytes.Buffer
+	o := opts()
+	o.CA = []byte("PEM")
+	o.Wait = time.Minute
+	if err := Run(context.Background(), o, f, &out); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if f.steps[0] != "apply Namespace/devzone-agent" || f.steps[1] != "secret devzone-agent/devzone-agent" || f.steps[2] != "configmap devzone-agent/devzone-ca" {
+		t.Errorf("steps = %v", f.steps)
+	}
+	if last := f.steps[len(f.steps)-1]; last != "apply Deployment/devzone-agent" {
+		t.Errorf("last step = %q, want the Deployment", last)
+	}
+	if string(f.secrets[TokenKey]) != "secret-token" || f.configs[CAKey] != "PEM" {
+		t.Errorf("secret/configmap = %q %q", f.secrets[TokenKey], f.configs[CAKey])
+	}
+	text := out.String()
+	if strings.Contains(text, "secret-token") {
+		t.Error("the token leaked into the output")
+	}
+	for _, want := range []string{"context lab", "manifest applied", "agent started"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output misses %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestRunWithoutCAOrWaitAndWithTheOptIn(t *testing.T) {
+	f := newFake()
+	o := opts()
+	o.AllowBootstrap = true
+	var out bytes.Buffer
+	if err := Run(context.Background(), o, f, &out); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, s := range f.steps {
+		if strings.HasPrefix(s, "configmap") {
+			t.Errorf("configmap written without a CA: %v", f.steps)
+		}
+	}
+	if !strings.Contains(strings.Join(f.steps, ","), "apply ServiceAccount/devzone-installer") {
+		t.Errorf("opt-in not applied: %v", f.steps)
+	}
+	if strings.Contains(out.String(), "waiting") {
+		t.Errorf("waited with Wait = 0:\n%s", out.String())
+	}
+}
+
+func TestRunReportsTheFailingObjectAndATimeout(t *testing.T) {
+	f := newFake()
+	f.failApply = "devzone-agent"
+	if err := Run(context.Background(), opts(), f, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "namespace devzone-agent") {
+		t.Errorf("err = %v", err)
+	}
+
+	noSleep(t)
+	f = newFake()
+	f.readyIn = 1 << 30
+	o := opts()
+	o.Wait = time.Nanosecond
+	if err := Run(context.Background(), o, f, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "not started") {
+		t.Errorf("timeout err = %v", err)
+	}
+}
+
+func TestAllowAndRevokeTouchOnlyTheOptIn(t *testing.T) {
+	f := newFake()
+	if err := Allow(context.Background(), "lab", f, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Revoke(context.Background(), "lab", f, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range f.steps {
+		if strings.Contains(s, "Deployment") || strings.Contains(s, "Namespace") {
+			t.Errorf("opt-in touched the agent: %v", f.steps)
+		}
+	}
+	if !strings.Contains(strings.Join(f.steps, ","), "delete ClusterRoleBinding/devzone-installer") {
+		t.Errorf("steps = %v", f.steps)
+	}
+}
+
+func TestReadToken(t *testing.T) {
+	if tok, err := ReadToken("-", strings.NewReader("  abc\n")); err != nil || tok != "abc" {
+		t.Errorf("stdin token = %q, %v", tok, err)
+	}
+	if _, err := ReadToken("-", strings.NewReader("\n")); err == nil {
+		t.Error("empty stdin accepted")
+	}
+	if _, err := ReadToken("", nil); err == nil {
+		t.Error("missing token accepted")
+	}
+}
