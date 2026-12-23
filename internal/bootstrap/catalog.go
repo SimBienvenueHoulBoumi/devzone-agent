@@ -89,6 +89,19 @@ func ParseModules(params string) ([]Module, error) {
 	return out, nil
 }
 
+// ParseModule lit le paramètre signé « module=a » et renvoie ce module du catalogue.
+func ParseModule(params string) (Module, error) {
+	name, ok := strings.CutPrefix(params, "module=")
+	if !ok || name == "" {
+		return Module{}, fmt.Errorf("params: expected module=…")
+	}
+	m, found := lookup(name)
+	if !found {
+		return Module{}, fmt.Errorf("%w: %q", ErrUnknownModule, name)
+	}
+	return m, nil
+}
+
 func lookup(name string) (Module, bool) {
 	for _, m := range catalog {
 		if m.Name == name {

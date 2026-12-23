@@ -53,12 +53,13 @@ type Config struct {
 	InventoryCollector interface {
 		Inventory(ctx context.Context) (inventory.Inventory, error)
 	}
-	// Base reports the state of the devzone base and starts its bootstrap (#29); when nil, bootstrap
-	// instructions are refused and heartbeats carry no base state.
+	// Base reports the state of the devzone base, starts its bootstrap (#29) and removes a module (#37);
+	// when nil, bootstrap and remove-module instructions are refused and heartbeats carry no base state.
 	Base interface {
 		Status(ctx context.Context) *bootstrap.Status
 		Allowed(ctx context.Context) bool
 		Start(ctx context.Context, modules []bootstrap.Module) error
+		Remove(ctx context.Context, module bootstrap.Module) error
 	}
 	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
 	// Empty (legacy), no instruction is accepted: the link stays heartbeat-only.

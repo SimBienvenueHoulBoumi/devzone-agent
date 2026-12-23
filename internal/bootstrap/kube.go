@@ -97,6 +97,16 @@ func (k *Kube) CRDEstablished(ctx context.Context, name string) (bool, error) {
 	return false, nil
 }
 
+// DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
+func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
+	policy := metav1.DeletePropagationForeground
+	err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // ModuleStatus : état d'un module, lu dans son Application Argo CD.
 type ModuleStatus struct {
 	Name   string `json:"name"`
@@ -178,6 +188,14 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// Remove retire un module du socle ; sans Installer, rien ne peut être retiré.
+func (r *Reporter) Remove(ctx context.Context, m Module) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Remove(ctx, m)
 }
 
 // Start lance l'installation du socle ; sans Installer, rien ne peut être installé.

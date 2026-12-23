@@ -23,6 +23,14 @@ type recorder struct {
 	applied    []string
 	failOn     string
 	notReady   int
+	deleted    []string
+}
+
+func (r *recorder) DeleteApplication(_ context.Context, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deleted = append(r.deleted, name)
+	return nil
 }
 
 func (r *recorder) EnsureNamespace(_ context.Context, name string) error {
@@ -198,5 +206,41 @@ func TestReporterStatus(t *testing.T) {
 	r.now = func() time.Time { return time.Now().Add(allowedCacheFor) }
 	if r.Allowed(context.Background()) {
 		t.Error("opt-in not re-read after allowedCacheFor")
+	}
+}
+
+func TestParseModuleKeepsTheCatalogOnly(t *testing.T) {
+	if m, err := ParseModule("module=harbor"); err != nil || m.Name != "harbor" {
+		t.Errorf("ParseModule(harbor) = %v, %v", m.Name, err)
+	}
+	for _, params := range []string{"module=evil", "module=", "modules=harbor", ""} {
+		if _, err := ParseModule(params); err == nil {
+			t.Errorf("ParseModule(%q) accepted", params)
+		}
+	}
+}
+
+func TestRemoveDeletesTheModuleApplication(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	m, _ := ParseModule("module=kyverno")
+	if err := in.Remove(context.Background(), m); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if len(rec.deleted) != 1 || rec.deleted[0] != "devzone-kyverno" {
+		t.Errorf("deleted = %v", rec.deleted)
+	}
+}
+
+func TestRemoveIsRefusedDuringAnInstall(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.phase = PhaseApplying
+	m, _ := ParseModule("module=kyverno")
+	if err := in.Remove(context.Background(), m); !errors.Is(err, ErrBusy) {
+		t.Errorf("Remove while installing: err = %v, want ErrBusy", err)
+	}
+	if len(rec.deleted) != 0 {
+		t.Errorf("deleted = %v", rec.deleted)
 	}
 }
