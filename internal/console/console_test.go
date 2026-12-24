@@ -1,0 +1,210 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+)
+
+func init() { readyPoll = time.Millisecond }
+
+func find(t *testing.T, objs []*unstructured.Unstructured, kind, name string) *unstructured.Unstructured {
+	t.Helper()
+	for _, o := range objs {
+		if o.GetKind() == kind && o.GetName() == name {
+			return o
+		}
+	}
+	t.Fatalf("%s %s not rendered", kind, name)
+	return nil
+}
+
+func container(t *testing.T, d *unstructured.Unstructured) map[string]any {
+	t.Helper()
+	cs, _, _ := unstructured.NestedSlice(d.Object, "spec", "template", "spec", "containers")
+	if len(cs) != 1 {
+		t.Fatalf("%s: %d containers", d.GetName(), len(cs))
+	}
+	return cs[0].(map[string]any)
+}
+
+func env(c map[string]any, name string) string {
+	for _, e := range c["env"].([]any) {
+		m := e.(map[string]any)
+		if m["name"] == name {
+			v, _ := m["value"].(string)
+			return v
+		}
+	}
+	return ""
+}
+
+func TestObjectsRenderTheConsoleFromThePinnedImages(t *testing.T) {
+	objs, err := Objects(Defaults("acme.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if objs[0].GetKind() != "Namespace" || objs[0].GetName() != Namespace {
+		t.Fatalf("first object = %s %s, want the namespace", objs[0].GetKind(), objs[0].GetName())
+	}
+	if got := objs[0].GetLabels()["pod-security.kubernetes.io/enforce"]; got != "restricted" {
+		t.Errorf("namespace pod security = %q", got)
+	}
+	s := container(t, find(t, objs, "Deployment", "sentinel"))
+	if want := "ghcr.io/simbienvenuehoulboumi/devzone-sentinel:" + bootstrap.ConsoleVersion("sentinel"); s["image"] != want {
+		t.Errorf("sentinel image = %v, want %s", s["image"], want)
+	}
+	if got := env(s, "PLATFORM_URL"); got != "https://acme.example" {
+		t.Errorf("PLATFORM_URL = %q", got)
+	}
+	w := container(t, find(t, objs, "Deployment", "sentinel-web"))
+	if want := "ghcr.io/simbienvenuehoulboumi/devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"); w["image"] != want {
+		t.Errorf("web image = %v, want %s", w["image"], want)
+	}
+	if got := env(w, "SENTINEL_API_URL"); got != "http://sentinel.devzone-sentinel.svc.cluster.local:8080" {
+		t.Errorf("SENTINEL_API_URL = %q", got)
+	}
+	for _, name := range []string{"sentinel-settings", "sentinel-clusters"} {
+		if cm := find(t, objs, "ConfigMap", name); cm.Object["data"] != nil {
+			t.Errorf("%s carries data: applying it would compete with the console", name)
+		}
+	}
+	find(t, objs, "ClusterRole", "sentinel-lecture")
+	find(t, objs, "Role", "sentinel-configuration")
+}
+
+func TestValidateRefusesValuesThatWouldEscapeTheTemplate(t *testing.T) {
+	for name, mutate := range map[string]func(*Options){
+		"domain with a newline": func(o *Options) { o.Domain = "acme.example\n  evil: true" },
+		"single-label domain":   func(o *Options) { o.Domain = "localhost" },
+		"image with a space":    func(o *Options) { o.SentinelImage = "ghcr.io/x/y:v1 evil" },
+		"image with a template": func(o *Options) { o.WebImage = "{{ .Domain }}" },
+		"namespace with a dot":  func(o *Options) { o.Namespace = "a.b" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := Defaults("acme.example")
+			mutate(&o)
+			if _, err := Objects(o); !errors.Is(err, ErrInvalidOptions) {
+				t.Fatalf("err = %v, want ErrInvalidOptions", err)
+			}
+		})
+	}
+}
+
+func TestRequestAsksForTheBaseModulesWithTheSelfSignedIssuer(t *testing.T) {
+	req, err := Defaults("acme.example").Request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range req.Modules {
+		names = append(names, m.Name)
+	}
+	if strings.Join(names, ",") != "traefik,cert-manager,cloudnative-pg,zitadel" {
+		t.Errorf("modules = %v", names)
+	}
+	if req.Domain != "acme.example" || req.Issuer != bootstrap.IssuerSelfSigned {
+		t.Errorf("domain %q issuer %q", req.Domain, req.Issuer)
+	}
+}
+
+// fakeCluster enregistre les écritures ; existing : secrets déjà présents ; readyAfter : lectures avant prêt.
+type fakeCluster struct {
+	log        []string
+	existing   map[string]bool
+	created    map[string]map[string]any
+	readyAfter int
+	reads      int
+}
+
+func (f *fakeCluster) Apply(_ context.Context, o *unstructured.Unstructured) error {
+	f.log = append(f.log, "apply "+o.GetKind()+"/"+o.GetName())
+	return nil
+}
+
+func (f *fakeCluster) GetSecret(_ context.Context, _, name string) (map[string]string, bool, error) {
+	return nil, f.existing[name], nil
+}
+
+func (f *fakeCluster) CreateSecret(_ context.Context, o *unstructured.Unstructured) error {
+	f.log = append(f.log, "create Secret/"+o.GetName())
+	if f.created == nil {
+		f.created = map[string]map[string]any{}
+	}
+	f.created[o.GetName()], _, _ = unstructured.NestedMap(o.Object, "stringData")
+	return nil
+}
+
+func (f *fakeCluster) DeploymentReady(context.Context, string, string) (bool, error) {
+	f.reads++
+	return f.reads > f.readyAfter, nil
+}
+
+func index(log []string, entry string) int {
+	for i, e := range log {
+		if e == entry {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestInstallCreatesTheGeneratedSecretsOnlyWhenAbsentAndBeforeTheDeployments(t *testing.T) {
+	f := &fakeCluster{existing: map[string]bool{EventsTokenSecret: true}, readyAfter: 2}
+	if err := Install(context.Background(), f, Defaults("acme.example"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if index(f.log, "create Secret/"+EventsTokenSecret) >= 0 {
+		t.Error("the existing probe token was recreated: probes would lose their token")
+	}
+	key, ok := f.created[SigningKeySecret]["privateKey"].(string)
+	if !ok || len(key) != 43 {
+		t.Errorf("signing key seed = %q, want 32 bytes in unpadded base64url", key)
+	}
+	ns, secret, deploy := index(f.log, "apply Namespace/"+Namespace), index(f.log, "create Secret/"+SigningKeySecret), index(f.log, "apply Deployment/sentinel")
+	if ns != 0 || secret < ns || deploy < secret {
+		t.Errorf("order: namespace %d, signing key %d, deployment %d", ns, secret, deploy)
+	}
+}
+
+func TestInstallFailsWhenTheConsoleIsNotReadyInTime(t *testing.T) {
+	f := &fakeCluster{readyAfter: 1 << 30}
+	err := Install(context.Background(), f, Defaults("acme.example"), 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("err = %v, want a readiness timeout", err)
+	}
+}
+
+type fakeModules struct{ states [][]bootstrap.ModuleStatus }
+
+func (f *fakeModules) Modules(context.Context) ([]bootstrap.ModuleStatus, error) {
+	s := f.states[0]
+	if len(f.states) > 1 {
+		f.states = f.states[1:]
+	}
+	return s, nil
+}
+
+func TestWaitModulesWaitsForEveryModuleExceptTheExternalOnes(t *testing.T) {
+	f := &fakeModules{states: [][]bootstrap.ModuleStatus{
+		{{Name: "traefik", Sync: "Synced", Health: "Progressing"}},
+		{{Name: "traefik", Sync: "Synced", Health: "Healthy"}},
+	}}
+	if err := WaitModules(context.Background(), f, []string{"traefik", "zitadel"}, []string{"zitadel"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaitModulesNamesTheModulesStillPending(t *testing.T) {
+	f := &fakeModules{states: [][]bootstrap.ModuleStatus{{{Name: "traefik", Sync: "Synced", Health: "Healthy"}}}}
+	err := WaitModules(context.Background(), f, []string{"traefik", "zitadel"}, nil, 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "zitadel") || strings.Contains(err.Error(), "traefik") {
+		t.Fatalf("err = %v, want zitadel pending only", err)
+	}
+}
