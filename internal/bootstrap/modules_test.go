@@ -512,3 +512,43 @@ func (in *Installer) gitlabApplicationForTest(t *testing.T, req Request) map[str
 	values, _, _ := unstructured.NestedMap(Application(m, req).Object, "spec", "source", "helm", "valuesObject")
 	return values
 }
+
+// Pourquoi : sur le cluster de l'utilisateur, les classes de priorité existent, chaque namespace de module a ses
+// valeurs par défaut avant son Application, et Kyverno reçoit les politiques de priorité en dernier.
+func TestRunAppliesPrioritiesAndDefaultsOnTheUserCluster(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, _ := ParseRequest("modules=kyverno,harbor")
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	applied := strings.Join(rec.applied, ",")
+	for _, want := range []string{"PriorityClass/" + PriorityPlatform, "PriorityClass/" + PriorityServices} {
+		if !strings.Contains(applied, want) {
+			t.Errorf("%s not applied: %s", want, applied)
+		}
+	}
+	if !strings.Contains(applied, "LimitRange/"+DefaultsLimitRange+",Application/devzone-kyverno") {
+		t.Errorf("defaults not applied right before the module: %s", applied)
+	}
+	got := strings.Join(rec.applied[len(rec.applied)-2:], ",")
+	if got != "MutatingPolicy/priority-"+PriorityPlatform+",MutatingPolicy/priority-"+PriorityServices {
+		t.Errorf("last applied = %s", got)
+	}
+}
+
+// Pourquoi : la classe donnée par Kyverno suit le rôle du module (socle ou service).
+func TestPriorityPolicySplitsPlatformAndServices(t *testing.T) {
+	p := priorityPolicy(PriorityServices, 10000, []string{"harbor"})
+	values, _, _ := unstructured.NestedSlice(p.Object, "spec", "matchConstraints", "namespaceSelector", "matchExpressions")
+	expr := values[0].(map[string]any)["values"].([]any)
+	if len(expr) != 1 || expr[0] != "harbor" {
+		t.Errorf("namespaces = %v", expr)
+	}
+	m, _ := lookup("kyverno")
+	h, _ := lookup("harbor")
+	if !m.Platform || h.Platform {
+		t.Errorf("kyverno platform = %v, harbor platform = %v", m.Platform, h.Platform)
+	}
+}

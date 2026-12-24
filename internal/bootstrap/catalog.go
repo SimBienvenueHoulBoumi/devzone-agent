@@ -27,6 +27,8 @@ type Module struct {
 	Requires []string
 	// NeedsDomain : le module publie une adresse sous le domaine signé (domain=…).
 	NeedsDomain bool
+	// Platform : module du socle (classe devzone-platform) ; sinon service (classe devzone-services).
+	Platform bool
 	// kustomize calcule les réglages kustomize d'un module publié par Path (images, correctifs).
 	kustomize func(req Request) map[string]any
 	// values calcule les valeurs dépendant de la demande (domaine, émetteur) ; fusionnées avec Values.
@@ -60,20 +62,20 @@ const ArgoCDMemoryBytes = 1024 * mi
 // où elles sont éprouvées. Une instruction ne peut choisir qu'ici : ni dépôt, ni chart, ni valeur venus d'ailleurs.
 var catalog = []Module{
 	{
-		Name: "traefik", RepoURL: "https://traefik.github.io/charts", Chart: "traefik", Version: "43.2.0",
+		Name: "traefik", Platform: true, RepoURL: "https://traefik.github.io/charts", Chart: "traefik", Version: "43.2.0",
 		Namespace: "traefik", MemoryBytes: 256 * mi,
 	},
 	{
-		Name: "cert-manager", RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: "v1.21.3",
+		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: "v1.21.3",
 		Namespace: "cert-manager", MemoryBytes: 512 * mi,
 		Values: map[string]any{"crds": map[string]any{"enabled": true}},
 	},
 	{
-		Name: "cloudnative-pg", RepoURL: "https://cloudnative-pg.github.io/charts", Chart: "cloudnative-pg", Version: "0.30.0",
+		Name: "cloudnative-pg", Platform: true, RepoURL: "https://cloudnative-pg.github.io/charts", Chart: "cloudnative-pg", Version: "0.30.0",
 		Namespace: "cnpg-system", MemoryBytes: 256 * mi,
 	},
 	{
-		Name: "kyverno", RepoURL: "https://kyverno.github.io/kyverno/", Chart: "kyverno", Version: "3.10.0",
+		Name: "kyverno", Platform: true, RepoURL: "https://kyverno.github.io/kyverno/", Chart: "kyverno", Version: "3.10.0",
 		Namespace: "kyverno", MemoryBytes: 1024 * mi,
 	},
 	{
@@ -86,7 +88,7 @@ var catalog = []Module{
 	},
 	// Zitadel : version du rôle identity ; base CloudNativePG et secrets préparés par l'agent (zitadel.go).
 	{
-		Name: "zitadel", RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: "10.5.0",
+		Name: "zitadel", Platform: true, RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: "10.5.0",
 		Namespace: "zitadel", MemoryBytes: 1536 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: zitadelValues, prepare: zitadelPrepare,
