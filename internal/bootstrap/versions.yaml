@@ -16,3 +16,7 @@ modules:
   gitlab: "5.4.0"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.2.2"
+# Images de la console publiées sur ghcr à chaque version (devzonectl console install).
+console:
+  sentinel: "v0.17.1"
+  sentinel-web: "v0.26.1"

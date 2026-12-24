@@ -28,10 +28,11 @@ const (
 )
 
 var (
-	crdResource     = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	appResource     = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
-	secretResource  = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
-	serviceResource = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	crdResource        = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -56,6 +57,58 @@ func NewKube(cfg *rest.Config, agentNamespace string) (*Kube, error) {
 		return nil, err
 	}
 	return &Kube{dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))}, nil
+}
+
+// NewOwnerKube prépare les clients avec les droits du kubeconfig lui-même, sans impersonation : réservé à
+// devzonectl console install, lancé par l'administrateur du cluster sur son poste (aucun agent n'existe encore).
+func NewOwnerKube(cfg *rest.Config) (*Kube, error) {
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	disco, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Kube{dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))}, nil
+}
+
+// Modules lit l'état des Applications créées par devzone (étiquette ModuleLabel) ; sans Argo CD, la liste est vide.
+func (k *Kube) Modules(ctx context.Context) ([]ModuleStatus, error) {
+	list, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).List(ctx, metav1.ListOptions{LabelSelector: ModuleLabel})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ModuleStatus, 0, len(list.Items))
+	for _, app := range list.Items {
+		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
+		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
+		out = append(out, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health})
+	}
+	return out, nil
+}
+
+// DeploymentReady indique si le Deployment a toutes ses répliques prêtes dans sa dernière génération.
+func (k *Kube) DeploymentReady(ctx context.Context, namespace, name string) (bool, error) {
+	d, err := k.dyn.Resource(deploymentResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	want, found, _ := unstructured.NestedInt64(d.Object, "spec", "replicas")
+	if !found {
+		want = 1
+	}
+	gen := d.GetGeneration()
+	observed, _, _ := unstructured.NestedInt64(d.Object, "status", "observedGeneration")
+	ready, _, _ := unstructured.NestedInt64(d.Object, "status", "readyReplicas")
+	updated, _, _ := unstructured.NestedInt64(d.Object, "status", "updatedReplicas")
+	return observed >= gen && ready >= want && updated >= want, nil
 }
 
 // EnsureNamespace applique le namespace.

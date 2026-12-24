@@ -116,6 +116,28 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
 - **Révocation** : supprimer les objets de `deploy/devzone-installer.yaml`. Les
   modules déjà installés restent gérés par Argo CD.
 
+## Console autonome (devzonectl console install)
+
+Chaque organisation peut installer sa propre console devzone sur son Kubernetes, isolée chez elle, sans Ansible
+ni sources :
+
+```sh
+devzonectl console install --domain devzone.example.org [--context <ctx>] [--kubeconfig <fichier>] [--wait 30m]
+```
+
+La commande, lancée avec le kubeconfig de l'administrateur du cluster :
+
+1. installe Argo CD et les modules du socle dont la console a besoin (traefik, cert-manager, cloudnative-pg,
+   zitadel), par le même code que l'agent ; un module déjà installé hors devzone (release Helm) est laissé tel quel ;
+2. attend que ces modules soient sains ;
+3. déploie la sentinelle et son interface dans le namespace `devzone-sentinel` depuis les images publiées sur
+   ghcr.io, aux versions épinglées dans `internal/bootstrap/versions.yaml` (section `console`) ;
+4. génère une seule fois le jeton des sondes et la clé qui signe les instructions envoyées aux agents : une
+   relance met la console à jour sans les changer.
+
+L'exposition de la console derrière le SSO (Zitadel, oauth2-proxy) et le paquet hors ligne arrivent dans les
+étapes suivantes.
+
 ## Format d'inventaire
 
 L'inventaire brut est un objet JSON dont toutes les clés de premier niveau sont
