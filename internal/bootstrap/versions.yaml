@@ -1,0 +1,18 @@
+# Versions épinglées de tout ce que l'agent installe : seul fichier à modifier lors d'une montée de version.
+# Les charts des modules reprennent les versions éprouvées par infra-ansible (versions.yml).
+argocd:
+  # Chart argo-cd rendu dans manifests/argocd.yaml par tools/render-argocd.sh (relancer le script après un changement).
+  chart: "10.20.9"
+  digest: "4846e5bd8707a226d486056bd022e3bb771f1fbd9aebc98e34f74516f76423e8"
+modules:
+  traefik: "43.2.0"
+  cert-manager: "v1.21.3"
+  cloudnative-pg: "0.30.0"
+  kyverno: "3.10.0"
+  harbor: "1.20.0"
+  zitadel: "10.5.0"
+  nexus: "5.28.0"
+  monitoring: "96.9.5"
+  gitlab: "5.4.0"
+  # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
+  devzone-org-operator: "v0.2.2"

@@ -58,28 +58,28 @@ const mi = int64(1) << 20
 // ArgoCDMemoryBytes : mémoire demandée par Argo CD lui-même, toujours installé.
 const ArgoCDMemoryBytes = 1024 * mi
 
-// catalog : liste fermée des modules installables. Versions reprises des rôles ansible de la plateforme,
-// où elles sont éprouvées. Une instruction ne peut choisir qu'ici : ni dépôt, ni chart, ni valeur venus d'ailleurs.
+// catalog : liste fermée des modules installables. Versions dans versions.yaml (reprises des rôles ansible
+// de la plateforme, où elles sont éprouvées). Une instruction ne peut choisir qu'ici : ni dépôt, ni chart, ni valeur venus d'ailleurs.
 var catalog = []Module{
 	{
-		Name: "traefik", Platform: true, RepoURL: "https://traefik.github.io/charts", Chart: "traefik", Version: "43.2.0",
+		Name: "traefik", Platform: true, RepoURL: "https://traefik.github.io/charts", Chart: "traefik", Version: pinned("traefik"),
 		Namespace: "traefik", MemoryBytes: 256 * mi,
 	},
 	{
-		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: "v1.21.3",
+		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: pinned("cert-manager"),
 		Namespace: "cert-manager", MemoryBytes: 512 * mi,
 		Values: map[string]any{"crds": map[string]any{"enabled": true}},
 	},
 	{
-		Name: "cloudnative-pg", Platform: true, RepoURL: "https://cloudnative-pg.github.io/charts", Chart: "cloudnative-pg", Version: "0.30.0",
+		Name: "cloudnative-pg", Platform: true, RepoURL: "https://cloudnative-pg.github.io/charts", Chart: "cloudnative-pg", Version: pinned("cloudnative-pg"),
 		Namespace: "cnpg-system", MemoryBytes: 256 * mi,
 	},
 	{
-		Name: "kyverno", Platform: true, RepoURL: "https://kyverno.github.io/kyverno/", Chart: "kyverno", Version: "3.10.0",
+		Name: "kyverno", Platform: true, RepoURL: "https://kyverno.github.io/kyverno/", Chart: "kyverno", Version: pinned("kyverno"),
 		Namespace: "kyverno", MemoryBytes: 1024 * mi,
 	},
 	{
-		Name: "harbor", RepoURL: "https://helm.goharbor.io", Chart: "harbor", Version: "1.20.0",
+		Name: "harbor", RepoURL: "https://helm.goharbor.io", Chart: "harbor", Version: pinned("harbor"),
 		Namespace: "harbor", MemoryBytes: 2048 * mi,
 		Values: map[string]any{
 			"expose":      map[string]any{"type": "clusterIP", "tls": map[string]any{"enabled": false}},
@@ -88,7 +88,7 @@ var catalog = []Module{
 	},
 	// Zitadel : version du rôle identity ; base CloudNativePG et secrets préparés par l'agent (zitadel.go).
 	{
-		Name: "zitadel", Platform: true, RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: "10.5.0",
+		Name: "zitadel", Platform: true, RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: pinned("zitadel"),
 		Namespace: "zitadel", MemoryBytes: 1536 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: zitadelValues, prepare: zitadelPrepare,
@@ -96,7 +96,7 @@ var catalog = []Module{
 	// Nexus CE : pas de chart officiel CE (nxrm-ha impose la licence Pro) ; chart communautaire maintenu,
 	// base H2 embarquée, mot de passe root généré par l'agent (nexus.go).
 	{
-		Name: "nexus", RepoURL: "https://stevehipwell.github.io/helm-charts/", Chart: "nexus3", Version: "5.28.0",
+		Name: "nexus", RepoURL: "https://stevehipwell.github.io/helm-charts/", Chart: "nexus3", Version: pinned("nexus"),
 		Namespace: "nexus", MemoryBytes: 3072 * mi,
 		Requires: []string{"traefik"}, NeedsDomain: true,
 		values: nexusValues, prepare: nexusPrepare,
@@ -105,14 +105,14 @@ var catalog = []Module{
 	// la communauté Prometheus ; aucun rôle ansible à reprendre. Compte Grafana généré (monitoring.go).
 	{
 		Name: "monitoring", RepoURL: "https://prometheus-community.github.io/helm-charts", Chart: "kube-prometheus-stack",
-		Version: "96.9.5", Namespace: "monitoring", MemoryBytes: 2048 * mi,
+		Version: pinned("monitoring"), Namespace: "monitoring", MemoryBytes: 2048 * mi,
 		Requires: []string{"traefik"}, NeedsDomain: true,
 		values: monitoringValues, prepare: monitoringPrepare,
 	},
 	// GitLab : image Omnibus officielle par le chart générique app-template ; base CloudNativePG, compte root
 	// généré dans le cluster (gitlab.go). Mémoire : GitLab (4 Gio demandés) et sa base.
 	{
-		Name: "gitlab", RepoURL: "https://bjw-s-labs.github.io/helm-charts", Chart: "app-template", Version: "5.4.0",
+		Name: "gitlab", RepoURL: "https://bjw-s-labs.github.io/helm-charts", Chart: "app-template", Version: pinned("gitlab"),
 		Namespace: gitlabNamespace, MemoryBytes: 5 * 1024 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: gitlabValues, prepare: gitlabPrepare,
@@ -120,7 +120,7 @@ var catalog = []Module{
 	// Opérateur d'organisations : manifestes kustomize du dépôt public, image publiée sur ghcr au même tag ;
 	// compte Zitadel en lecture seule et son jeton créés dans le cluster (operator.go).
 	{
-		Name: "devzone-org-operator", RepoURL: operatorRepo, Path: "config/default", Version: operatorVersion,
+		Name: "devzone-org-operator", RepoURL: operatorRepo, Path: "config/default", Version: pinned("devzone-org-operator"),
 		Namespace: operatorNamespace, MemoryBytes: 256 * mi,
 		Requires: []string{"zitadel"}, NeedsDomain: true,
 		kustomize: operatorKustomize, prepare: operatorPrepare,

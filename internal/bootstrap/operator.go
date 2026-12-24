@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// Opérateur d'organisations : version, dépôt et image épinglés ensemble (le tag publie l'image).
+// Opérateur d'organisations : dépôt et image ; la version (versions.yaml) est le tag qui publie l'image.
 const (
-	operatorVersion   = "v0.2.2"
 	operatorRepo      = "https://github.com/SimBienvenueHoulBoumi/devzone-org-operator.git"
 	operatorImage     = "ghcr.io/simbienvenuehoulboumi/devzone-org-operator/operator"
 	operatorNamespace = "devzone-system"
@@ -75,7 +74,7 @@ func operatorKustomize(req Request) map[string]any {
 	}}
 	raw, _ := json.Marshal(patch)
 	return map[string]any{
-		"images": []any{"devzone-org-operator=" + operatorImage + ":" + operatorVersion},
+		"images": []any{"devzone-org-operator=" + operatorImage + ":" + pinned("devzone-org-operator")},
 		"patches": []any{map[string]any{
 			"target": map[string]any{"kind": "Deployment", "name": "devzone-org-operator"},
 			"patch":  string(raw),

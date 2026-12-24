@@ -5,8 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CHART_VERSION="10.20.9"
-CHART_DIGEST="4846e5bd8707a226d486056bd022e3bb771f1fbd9aebc98e34f74516f76423e8"
+# Version et empreinte lues dans le fichier des versions épinglées (seul endroit à modifier).
+VERSIONS="internal/bootstrap/versions.yaml"
+pin() { awk -v key="$1" '/^argocd:/{sec=1;next} /^[^ #]/{sec=0} sec && $1==key":"{gsub(/"/,"",$2);print $2}' "$VERSIONS"; }
+CHART_VERSION="$(pin chart)"
+CHART_DIGEST="$(pin digest)"
+[ -n "$CHART_VERSION" ] && [ -n "$CHART_DIGEST" ] || { echo "argocd chart or digest missing in $VERSIONS" >&2; exit 1; }
 CHART_URL="https://github.com/argoproj/argo-helm/releases/download/argo-cd-${CHART_VERSION}/argo-cd-${CHART_VERSION}.tgz"
 OUT="internal/bootstrap/manifests/argocd.yaml"
 
