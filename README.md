@@ -75,7 +75,7 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
   GitOps, synchronisation automatique.
 - **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
-  cloudnative-pg, kyverno, harbor, zitadel, nexus, monitoring, gitlab, devzone-org-operator ; charts aux versions
+  cloudnative-pg, kyverno, harbor, zitadel, sso, nexus, monitoring, gitlab, devzone-org-operator ; charts aux versions
   éprouvées par la plateforme (Nexus CE : chart communautaire `stevehipwell/nexus3`, le
   chart officiel imposant la licence Pro ; monitoring : `kube-prometheus-stack` de la
   communauté Prometheus, sans Alertmanager ni composants du plan de contrôle injoignables
@@ -83,7 +83,7 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   par le chart générique `app-template` (bjw-s), le chart officiel `gitlab/gitlab` exigeant
   depuis sa version 10 Redis et un stockage S3 externes ; devzone-org-operator : manifestes kustomize
   `config/default` du dépôt public au tag épinglé, image `ghcr.io/…/devzone-org-operator/operator`
-  du même tag, sans chart). Une instruction ne choisit que parmi ces noms :
+  du même tag, sans chart ; sso : chart officiel `oauth2-proxy`, connexion par Zitadel). Une instruction ne choisit que parmi ces noms :
   ni dépôt, ni chart, ni valeur ne viennent de la plateforme.
 - **Domaine et émetteur** : `modules=…;domain=devzone.example.org;issuer=selfsigned`
   (les deux clés sont facultatives, une seule ligne signée). Zitadel, Nexus,
@@ -92,7 +92,9 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   crée une CA autosignée (`cert-manager/devzone-ca`, 10 ans) et le ClusterIssuer
   `devzone-selfsigned` qui signe avec elle, et active le TLS des ingress (exige
   cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus, monitoring ← traefik ;
-  gitlab ← traefik, cloudnative-pg ; devzone-org-operator ← zitadel (son hôte sert d'en-tête Host vers l'API interne).
+  gitlab ← traefik, cloudnative-pg ; devzone-org-operator ← zitadel (son hôte sert d'en-tête Host vers l'API interne) ;
+  sso ← traefik, cert-manager, zitadel, avec un domaine et `issuer=selfsigned` (oauth2-proxy vérifie Zitadel avec
+  la CA de son propre certificat).
   Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
   donnent `invalid_modules`. Les modules s'installent dans l'ordre du catalogue.
 - **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
