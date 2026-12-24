@@ -22,6 +22,14 @@ const (
 	defaultConfigBranch = "main"
 	defaultConfigPath   = "."
 	defaultRepoUsername = "git"
+	// ConfigFieldManager : gestionnaire des réglages du dépôt de configuration. Pourquoi distinct de FieldManager :
+	// réappliquer le manifeste d'Argo CD (gestionnaire devzone-agent) ne doit pas retirer application.namespaces.
+	ConfigFieldManager = "devzone-config-repo"
+	maxAppNamespaces   = 10
+	appNamespacesKey   = "application.namespaces"
+	// appNamespacesAnnotation : posée sur le gabarit des pods qui lisent le réglage, pour les redémarrer s'il change.
+	appNamespacesAnnotation = "devzone.io/app-namespaces"
+	appNamespacesRole       = "devzone-argocd-server-applications"
 )
 
 // ErrInvalidConfigRepo : dépôt de configuration refusé (URL, branche ou chemin).
@@ -36,11 +44,14 @@ type ConfigRepo struct {
 	Username string
 	Password string
 	SSHKey   string
+	// AppNamespaces : namespaces dont Argo CD suit aussi les Applications (dépôt qui les déclare hors d'argocd).
+	AppNamespaces []string
 }
 
 var (
 	scpLikeRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$`)
 	branchRe  = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
+	labelRe   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 )
 
 // ValidateConfigRepo vérifie l'URL (https, ssh:// ou git@hôte:chemin), la branche et le chemin (relatif, sans
@@ -70,7 +81,33 @@ func ValidateConfigRepo(r ConfigRepo) (ConfigRepo, error) {
 	if r.Password != "" && r.Username == "" {
 		r.Username = defaultRepoUsername
 	}
+	namespaces, err := validAppNamespaces(r.AppNamespaces)
+	if err != nil {
+		return r, err
+	}
+	r.AppNamespaces = namespaces
 	return r, nil
+}
+
+// validAppNamespaces : noms DNS, sans argocd (déjà suivi), au plus maxAppNamespaces, sans doublon, ordre gardé.
+func validAppNamespaces(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range in {
+		ns := strings.TrimSpace(raw)
+		if ns == "" || seen[ns] {
+			continue
+		}
+		if !labelRe.MatchString(ns) || ns == ArgoNamespace {
+			return nil, fmt.Errorf("%w: application namespace", ErrInvalidConfigRepo)
+		}
+		seen[ns] = true
+		out = append(out, ns)
+	}
+	if len(out) > maxAppNamespaces {
+		return nil, fmt.Errorf("%w: at most %d application namespaces", ErrInvalidConfigRepo, maxAppNamespaces)
+	}
+	return out, nil
 }
 
 func validRepoURL(raw string) bool {
@@ -93,6 +130,9 @@ func (in *Installer) ConfigureRepo(ctx context.Context, repo ConfigRepo) error {
 	}
 	if err := in.cluster.Apply(ctx, repoSecret(repo)); err != nil {
 		return fmt.Errorf("config repository secret: %w", err)
+	}
+	if err := in.followAppNamespaces(ctx, repo.AppNamespaces); err != nil {
+		return err
 	}
 	if err := in.cluster.Apply(ctx, configApplication(repo)); err != nil {
 		return fmt.Errorf("config application: %w", err)
@@ -141,5 +181,106 @@ func configApplication(r ConfigRepo) *unstructured.Unstructured {
 				"syncOptions": []any{"CreateNamespace=true"},
 			},
 		},
+	}}
+}
+
+// managerApplier : application côté serveur sous un autre gestionnaire de champs (Kube l'implémente).
+type managerApplier interface {
+	ApplyAs(ctx context.Context, manager string, obj *unstructured.Unstructured) error
+}
+
+func (in *Installer) applyConfig(ctx context.Context, obj *unstructured.Unstructured) error {
+	if m, ok := in.cluster.(managerApplier); ok {
+		return m.ApplyAs(ctx, ConfigFieldManager, obj)
+	}
+	return in.cluster.Apply(ctx, obj)
+}
+
+// followAppNamespaces fait suivre à Argo CD les Applications des namespaces donnés (apps in any namespace) :
+// namespaces, réglage du contrôleur, projet default, droits du serveur, puis redémarrage des pods concernés.
+func (in *Installer) followAppNamespaces(ctx context.Context, namespaces []string) error {
+	if len(namespaces) == 0 {
+		return nil
+	}
+	for _, ns := range namespaces {
+		if err := in.cluster.EnsureNamespace(ctx, ns); err != nil {
+			return fmt.Errorf("namespace %s: %w", ns, err)
+		}
+	}
+	joined := strings.Join(namespaces, ",")
+	objs := []*unstructured.Unstructured{cmdParams(joined), defaultProject(namespaces)}
+	for _, ns := range namespaces {
+		objs = append(objs, serverRole(ns), serverRoleBinding(ns))
+	}
+	objs = append(objs,
+		restartTemplate("StatefulSet", "argocd-application-controller", joined),
+		restartTemplate("Deployment", "argocd-server", joined))
+	for _, o := range objs {
+		if err := in.applyConfig(ctx, o); err != nil {
+			return fmt.Errorf("application namespaces: %s %s: %w", o.GetKind(), o.GetName(), err)
+		}
+	}
+	return nil
+}
+
+func cmdParams(joined string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "argocd-cmd-params-cm", "namespace": ArgoNamespace},
+		"data":     map[string]any{appNamespacesKey: joined},
+	}}
+}
+
+// defaultProject : projet default d'Argo CD (spécification par défaut) qui accepte les Applications des namespaces.
+func defaultProject(namespaces []string) *unstructured.Unstructured {
+	sources := make([]any, 0, len(namespaces))
+	for _, ns := range namespaces {
+		sources = append(sources, ns)
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject",
+		"metadata": map[string]any{"name": "default", "namespace": ArgoNamespace},
+		"spec": map[string]any{
+			"sourceRepos":              []any{"*"},
+			"destinations":             []any{map[string]any{"server": "*", "namespace": "*"}},
+			"clusterResourceWhitelist": []any{map[string]any{"group": "*", "kind": "*"}},
+			"sourceNamespaces":         sources,
+		},
+	}}
+}
+
+func serverRole(ns string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+		"metadata": map[string]any{"name": appNamespacesRole, "namespace": ns},
+		"rules": []any{map[string]any{
+			"apiGroups": []any{"argoproj.io"},
+			"resources": []any{"applications"},
+			"verbs":     []any{"create", "get", "list", "watch", "update", "patch", "delete"},
+		}},
+	}}
+}
+
+func serverRoleBinding(ns string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+		"metadata": map[string]any{"name": appNamespacesRole, "namespace": ns},
+		"roleRef": map[string]any{
+			"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": appNamespacesRole,
+		},
+		"subjects": []any{map[string]any{
+			"kind": "ServiceAccount", "name": "argocd-server", "namespace": ArgoNamespace,
+		}},
+	}}
+}
+
+// restartTemplate : annotation du gabarit de pods ; sa valeur change avec la liste, ce qui relance les pods.
+func restartTemplate(kind, name, joined string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": kind,
+		"metadata": map[string]any{"name": name, "namespace": ArgoNamespace},
+		"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+			"annotations": map[string]any{appNamespacesAnnotation: joined},
+		}}},
 	}}
 }

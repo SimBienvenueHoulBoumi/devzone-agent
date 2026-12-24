@@ -181,3 +181,21 @@ func TestAllowBootstrapRegistersTheConfigRepo(t *testing.T) {
 		t.Errorf("argo = %+v repo = %+v", argo, argo.repo)
 	}
 }
+
+func TestAllowBootstrapPassesTheAppNamespaces(t *testing.T) {
+	argo := useFakeArgo(t)
+	var ctxName string
+	args := []string{"agent", "allow-bootstrap", "--config-repo", "https://github.com/team/config.git",
+		"--config-path", "apps", "--config-app-namespaces", "devzone-argocd,team"}
+	if err := run(context.Background(), args, nil, &bytes.Buffer{}, opener(&nopCluster{}, &ctxName)); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if argo.repo == nil || strings.Join(argo.repo.AppNamespaces, ",") != "devzone-argocd,team" {
+		t.Errorf("repo = %+v", argo.repo)
+	}
+	err := run(context.Background(), []string{"agent", "allow-bootstrap", "--config-app-namespaces", "x"},
+		nil, &bytes.Buffer{}, opener(&nopCluster{}, &ctxName))
+	if err == nil {
+		t.Error("--config-app-namespaces without --config-repo was accepted")
+	}
+}
