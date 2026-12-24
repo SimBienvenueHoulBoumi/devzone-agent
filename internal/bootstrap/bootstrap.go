@@ -80,6 +80,8 @@ type Installer struct {
 	sleep   func(time.Duration)
 	// zitadel : appels à l'API de Zitadel dans le cluster (modules devzone-org-operator, gitlab) ; remplacé dans les tests.
 	zitadel zitadelAPI
+	// closeForward : ferme la redirection de port vers Zitadel (devzonectl), nil dans le cluster.
+	closeForward func()
 	// overrides : valeurs d'un module calculées par sa préparation (lectures du cluster), pour une installation.
 	overrides map[string]func(Request) map[string]any
 

@@ -1,0 +1,165 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/portforward"
+	"k8s.io/client-go/transport/spdy"
+)
+
+// zitadelService et zitadelPort : service HTTP du chart Zitadel (zitadelInternalURL).
+const (
+	zitadelService = "zitadel"
+	zitadelPort    = 8080
+)
+
+// UseZitadelForward fait passer les appels à Zitadel par une redirection de port ouverte avec cfg : pour
+// devzonectl, lancé hors du cluster, qui ne joint pas le service interne. La redirection s'ouvre au premier
+// appel (Zitadel n'existe pas encore au début de l'installation) et se rouvre après une coupure.
+func (in *Installer) UseZitadelForward(cfg *rest.Config) {
+	f := &serviceForward{cfg: cfg, namespace: "zitadel", service: zitadelService, port: zitadelPort}
+	in.zitadel = newZitadelHTTPVia(f.url, f.close)
+	in.closeForward = f.close
+}
+
+// Close ferme la redirection de port vers Zitadel, s'il y en a une.
+func (in *Installer) Close() {
+	if in.closeForward != nil {
+		in.closeForward()
+	}
+}
+
+// serviceForward : redirection locale vers un pod prêt d'un Service, rouverte à la demande.
+type serviceForward struct {
+	cfg                *rest.Config
+	namespace, service string
+	port               int
+
+	mu   sync.Mutex
+	base string
+	stop chan struct{}
+}
+
+func (f *serviceForward) url(ctx context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.base != "" {
+		return f.base, nil
+	}
+	base, stop, err := forwardService(ctx, f.cfg, f.namespace, f.service, f.port)
+	if err != nil {
+		return "", fmt.Errorf("%w: forward %s/%s: %v", errZitadelNotReady, f.namespace, f.service, err)
+	}
+	f.base, f.stop = base, stop
+	return base, nil
+}
+
+func (f *serviceForward) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stop != nil {
+		close(f.stop)
+	}
+	f.base, f.stop = "", nil
+}
+
+// forwardService ouvre 127.0.0.1:<libre> vers le port cible d'un pod prêt du Service ; stop la ferme.
+func forwardService(ctx context.Context, cfg *rest.Config, namespace, service string, port int) (string, chan struct{}, error) {
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	svc, err := cs.CoreV1().Services(namespace).Get(ctx, service, metav1.GetOptions{})
+	if err != nil {
+		return "", nil, err
+	}
+	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()})
+	if err != nil {
+		return "", nil, err
+	}
+	pod, err := readyPod(pods.Items)
+	if err != nil {
+		return "", nil, err
+	}
+	target, err := targetPort(svc, pod, port)
+	if err != nil {
+		return "", nil, err
+	}
+	transport, upgrader, err := spdy.RoundTripperFor(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	url := cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod.Name).SubResource("portforward").URL()
+	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
+	stop, ready := make(chan struct{}), make(chan struct{})
+	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + strconv.Itoa(target)}, stop, ready, io.Discard, io.Discard)
+	if err != nil {
+		return "", nil, err
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- fw.ForwardPorts() }()
+	select {
+	case <-ready:
+	case err := <-failed:
+		return "", nil, err
+	case <-ctx.Done():
+		close(stop)
+		return "", nil, ctx.Err()
+	}
+	ports, err := fw.GetPorts()
+	if err != nil || len(ports) == 0 {
+		close(stop)
+		return "", nil, errors.New("no local port")
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), stop, nil
+}
+
+// readyPod : premier pod en marche dont la condition Ready est vraie.
+func readyPod(pods []corev1.Pod) (*corev1.Pod, error) {
+	for i := range pods {
+		if pods[i].Status.Phase != corev1.PodRunning || pods[i].DeletionTimestamp != nil {
+			continue
+		}
+		for _, c := range pods[i].Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				return &pods[i], nil
+			}
+		}
+	}
+	return nil, errors.New("no ready pod")
+}
+
+// targetPort : port du conteneur derrière le port du Service (numérique ou nommé).
+func targetPort(svc *corev1.Service, pod *corev1.Pod, port int) (int, error) {
+	for _, p := range svc.Spec.Ports {
+		if int(p.Port) != port {
+			continue
+		}
+		if p.TargetPort.IntValue() > 0 {
+			return p.TargetPort.IntValue(), nil
+		}
+		if p.TargetPort.String() == "" || p.TargetPort.String() == "0" {
+			return port, nil
+		}
+		for _, c := range pod.Spec.Containers {
+			for _, cp := range c.Ports {
+				if cp.Name == p.TargetPort.String() {
+					return int(cp.ContainerPort), nil
+				}
+			}
+		}
+		return 0, fmt.Errorf("named port %s not found", p.TargetPort.String())
+	}
+	return 0, fmt.Errorf("service %s has no port %d", svc.Name, port)
+}

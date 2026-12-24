@@ -86,6 +86,7 @@ func TestValidateRefusesValuesThatWouldEscapeTheTemplate(t *testing.T) {
 		"image with a space":    func(o *Options) { o.SentinelImage = "ghcr.io/x/y:v1 evil" },
 		"image with a template": func(o *Options) { o.WebImage = "{{ .Domain }}" },
 		"namespace with a dot":  func(o *Options) { o.Namespace = "a.b" },
+		"issuer with a newline": func(o *Options) { o.Issuer = "x\n  evil: true" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := Defaults("acme.example")
@@ -106,7 +107,7 @@ func TestRequestAsksForTheBaseModulesWithTheSelfSignedIssuer(t *testing.T) {
 	for _, m := range req.Modules {
 		names = append(names, m.Name)
 	}
-	if strings.Join(names, ",") != "traefik,cert-manager,cloudnative-pg,zitadel" {
+	if strings.Join(names, ",") != "traefik,cert-manager,cloudnative-pg,zitadel,sso" {
 		t.Errorf("modules = %v", names)
 	}
 	if req.Domain != "acme.example" || req.Issuer != bootstrap.IssuerSelfSigned {
@@ -206,5 +207,43 @@ func TestWaitModulesNamesTheModulesStillPending(t *testing.T) {
 	err := WaitModules(context.Background(), f, []string{"traefik", "zitadel"}, nil, 20*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "zitadel") || strings.Contains(err.Error(), "traefik") {
 		t.Fatalf("err = %v, want zitadel pending only", err)
+	}
+}
+
+func TestObjectsExposeTheConsoleBehindTheSSOExceptAgentsProbesAndHealth(t *testing.T) {
+	objs, err := Objects(Defaults("acme.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := find(t, objs, "Ingress", "sentinel")
+	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,sso-sso-portail@kubernetescrd" {
+		t.Errorf("console middlewares = %q: identity must be stripped, then set by the SSO only", got)
+	}
+	if got := ui.GetAnnotations()["cert-manager.io/cluster-issuer"]; got != bootstrap.SelfSignedIssuer {
+		t.Errorf("issuer = %q", got)
+	}
+	health := find(t, objs, "Ingress", "sentinel-healthz")
+	if got := health.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; strings.Contains(got, "sso") {
+		t.Errorf("/healthz behind the SSO: %q", got)
+	}
+	for name, match := range map[string]string{
+		"sentinel-events": "Host(`acme.example`) && Path(`/api/events`) && Method(`POST`)",
+		"sentinel-agents": "Host(`acme.example`) && PathPrefix(`/api/agents`)",
+	} {
+		routes, _, _ := unstructured.NestedSlice(find(t, objs, "IngressRoute", name).Object, "spec", "routes")
+		r := routes[0].(map[string]any)
+		if r["match"] != match {
+			t.Errorf("%s match = %v", name, r["match"])
+		}
+		if mws := r["middlewares"].([]any); len(mws) != 1 || mws[0].(map[string]any)["name"] != "strip-identity" {
+			t.Errorf("%s middlewares = %v: identity headers must be stripped", name, mws)
+		}
+	}
+	strip := find(t, objs, "Middleware", "strip-identity")
+	headers, _, _ := unstructured.NestedStringMap(strip.Object, "spec", "headers", "customRequestHeaders")
+	for _, h := range []string{"X-Auth-Request-User", "X-Auth-Request-Email", "X-Auth-Request-Groups"} {
+		if v, ok := headers[h]; !ok || v != "" {
+			t.Errorf("%s not stripped", h)
+		}
 	}
 }

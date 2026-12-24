@@ -278,6 +278,8 @@ type consoleTarget interface {
 	console.ModuleLister
 	// InstallBase installe Argo CD et les modules du socle ; renvoie ceux laissés tels quels (déjà installés).
 	InstallBase(ctx context.Context, req bootstrap.Request) (external []string, err error)
+	// Close libère l'accès ouvert vers Zitadel pendant l'installation.
+	Close()
 }
 
 // ownerTarget : bootstrap.Kube sans impersonation et l'installateur des modules de l'agent.
@@ -285,6 +287,8 @@ type ownerTarget struct {
 	*bootstrap.Kube
 	installer *bootstrap.Installer
 }
+
+func (t ownerTarget) Close() { t.installer.Close() }
 
 func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]string, error) {
 	if err := t.installer.Run(ctx, req); err != nil {
@@ -308,8 +312,19 @@ var openConsole = func(kubeconfig, kubeContext string) (consoleTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ownerTarget{Kube: kube, installer: bootstrap.NewInstaller(kube)}, nil
+	installer := bootstrap.NewInstaller(kube)
+	// Pourquoi : devzonectl tourne sur le poste de l'administrateur, hors du cluster, où le service de
+	// Zitadel ne répond pas ; la configuration du SSO passe par une redirection de port.
+	installer.UseZitadelForward(cfg)
+	return ownerTarget{Kube: kube, installer: installer}, nil
 }
+
+// consoleSignIn : première connexion ; le mot de passe reste dans le cluster, seule la commande qui le lit est affichée.
+const consoleSignIn = `
+open https://%s and sign in as admin@devzone.zitadel.%s, password:
+  kubectl -n zitadel get secret zitadel-admin -o jsonpath='{.data.password}' | base64 -d
+(certificates come from the devzone-ca authority: kubectl -n cert-manager get secret devzone-ca -o jsonpath='{.data.ca\.crt}' | base64 -d)
+`
 
 // runConsoleInstall installe la console d'une organisation : socle (Argo CD, entrée, certificats, base,
 // identité) par le code de l'agent, attente de sa santé, puis sentinel et son interface depuis les images
@@ -339,6 +354,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
+	defer target.Close()
 	fmt.Fprintf(out, "… installing Argo CD and the base modules: %s\n", strings.Join(console.BaseModules, ", "))
 	external, err := target.InstallBase(ctx, req)
 	if err != nil {
@@ -353,5 +369,6 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	}
 	fmt.Fprintf(out, "✔ console running in namespace %s (sentinel %s, sentinel-web %s)\n", opts.Namespace,
 		bootstrap.ConsoleVersion("sentinel"), bootstrap.ConsoleVersion("sentinel-web"))
+	fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
 	return nil
 }
