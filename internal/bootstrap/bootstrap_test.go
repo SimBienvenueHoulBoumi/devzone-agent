@@ -124,7 +124,8 @@ func TestRunAppliesCRDsFirstThenArgoCDThenApplications(t *testing.T) {
 	if err := in.Run(context.Background(), req); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(rec.namespaces) != 1 || rec.namespaces[0] != ArgoNamespace {
+	// Argo CD d'abord, puis le namespace du module (avant ses valeurs par défaut et son Application).
+	if len(rec.namespaces) != 2 || rec.namespaces[0] != ArgoNamespace || rec.namespaces[1] != "cert-manager" {
 		t.Errorf("namespaces = %v", rec.namespaces)
 	}
 	firstNonCRD, lastCRD := -1, -1

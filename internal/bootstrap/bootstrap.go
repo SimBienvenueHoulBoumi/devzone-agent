@@ -136,8 +136,9 @@ func ApplicationName(m Module) string {
 }
 
 // Run installe Argo CD puis les Applications des modules ; appelée par Start, exposée pour les tests.
-// Ordre : namespace, CRD, attente de leur établissement, reste d'Argo CD, puis par module (ordre du catalogue) :
-// préparation (namespace, secrets générés, base) et Application ; l'émetteur autosigné suit cert-manager.
+// Ordre : namespace, CRD, attente de leur établissement, reste d'Argo CD, classes de priorité, puis par module
+// (ordre du catalogue) : namespace et valeurs par défaut, préparation (secrets générés, base) et Application ;
+// l'émetteur autosigné suit cert-manager ; avec Kyverno, les politiques de priorité viennent en dernier.
 func (in *Installer) Run(ctx context.Context, req Request) error {
 	objs, err := decode(argocdManifest)
 	if err != nil {
@@ -166,9 +167,15 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 			return fmt.Errorf("apply %s %s: %w", o.GetKind(), o.GetName(), err)
 		}
 	}
+	if err := in.applyPriorityClasses(ctx); err != nil {
+		return err
+	}
 	in.setPhase(PhaseApplying)
 	in.overrides = map[string]func(Request) map[string]any{}
 	for _, m := range req.Modules {
+		if err := in.prepareNamespace(ctx, m); err != nil {
+			return err
+		}
 		if m.prepare != nil {
 			if err := m.prepare(ctx, in, req); err != nil {
 				return fmt.Errorf("prepare %s: %w", m.Name, err)
@@ -186,7 +193,7 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 			}
 		}
 	}
-	return nil
+	return in.applyPriorityPolicies(ctx, req)
 }
 
 // applySelfSignedIssuer attend les CRD de cert-manager puis applique une autorité autosignée : racine
