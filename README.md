@@ -223,8 +223,22 @@ devzonectl agent install --platform https://devzone.example --token <jeton>
 - `--version` : version de l'agent, par défaut celle de devzonectl.
 - `--ca-file` : autorité locale de la plateforme (optionnelle).
 - `--allow-bootstrap` : opt-in au socle ; plus tard `devzonectl agent
-  allow-bootstrap` ou `revoke-bootstrap`.
+  allow-bootstrap` ou `revoke-bootstrap`. Avec l'opt-in, **Argo CD est installé
+  tout de suite** : c'est lui qui installe ensuite chaque service.
 - `--wait 2m` : attend le démarrage de l'agent (`0s` n'attend pas).
+
+Dépôt de configuration (demandé par l'onboarding, exige l'opt-in) : Argo CD le suit
+par une Application racine `devzone-config` (app of apps, répertoire parcouru
+récursivement, synchronisation automatique avec `prune` et `selfHeal`).
+
+- `--config-repo` : `https://…`, `ssh://…` ou `git@hôte:chemin`.
+- `--config-branch` (défaut `main`), `--config-path` (défaut `.`, relatif au dépôt).
+- Dépôt privé : `--config-repo-token-file <fichier>` (avec `--config-repo-username`,
+  défaut `git`) ou `--config-repo-ssh-key <fichier>`. Les identifiants sont lus sur
+  le poste et rangés seulement dans le Secret `argocd/devzone-config-repo` ; ils ne
+  passent jamais par la console.
+
+Pour un agent déjà installé : `devzonectl agent allow-bootstrap --config-repo …`.
 
 Chaque étape est affichée : contexte, jeton rangé, manifeste appliqué, agent
 démarré. `DEVZONECTL_VERSION=vX.Y.Z` épingle la version installée par les scripts.
