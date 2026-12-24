@@ -1,0 +1,39 @@
+package bootstrap
+
+import (
+	_ "embed"
+	"fmt"
+
+	"sigs.k8s.io/yaml"
+)
+
+//go:embed versions.yaml
+var versionsFile []byte
+
+// pinnedVersions : contenu de versions.yaml, lu une fois au chargement du paquet.
+type pinnedVersions struct {
+	ArgoCD struct {
+		Chart  string `json:"chart"`
+		Digest string `json:"digest"`
+	} `json:"argocd"`
+	Modules map[string]string `json:"modules"`
+}
+
+var versions = mustVersions(versionsFile)
+
+func mustVersions(raw []byte) pinnedVersions {
+	var v pinnedVersions
+	if err := yaml.UnmarshalStrict(raw, &v); err != nil {
+		panic(fmt.Sprintf("versions.yaml: %v", err))
+	}
+	return v
+}
+
+// pinned renvoie la version épinglée d'un module ; une absence est une erreur de construction (testée).
+func pinned(module string) string {
+	v, ok := versions.Modules[module]
+	if !ok || v == "" {
+		panic("versions.yaml: no version for module " + module)
+	}
+	return v
+}
