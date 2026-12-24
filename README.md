@@ -89,7 +89,8 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   (les deux clés sont facultatives, une seule ligne signée). Zitadel, Nexus,
   monitoring et gitlab exigent un domaine (`zitadel.<domaine>`, `nexus.<domaine>`, Grafana sous
   `grafana.<domaine>`) ; `issuer=selfsigned`
-  crée le ClusterIssuer `devzone-selfsigned` et active le TLS des ingress (exige
+  crée une CA autosignée (`cert-manager/devzone-ca`, 10 ans) et le ClusterIssuer
+  `devzone-selfsigned` qui signe avec elle, et active le TLS des ingress (exige
   cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus, monitoring ← traefik ;
   gitlab ← traefik, cloudnative-pg ; devzone-org-operator ← zitadel (son hôte sert d'en-tête Host vers l'API interne).
   Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
@@ -100,7 +101,11 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   cluster : ni journal, ni battement, ni réponse. Le propriétaire lit les accès avec
   `kubectl -n zitadel get secret zitadel-admin`, `kubectl -n nexus get secret nexus-root`
   `kubectl -n monitoring get secret grafana-admin` et `kubectl -n gitlab get secret gitlab-root`
-  (GitLab sous `gitlab.<domaine>`, clonage en HTTPS, premier démarrage jusqu'à 20 min). Pour l'opérateur d'organisations,
+  (GitLab sous `gitlab.<domaine>`, clonage en HTTPS, premier démarrage jusqu'à 20 min).
+  Avec zitadel et `issuer=selfsigned`, GitLab propose aussi la connexion par Zitadel : l'agent
+  crée le projet et l'application OIDC « gitlab » (identifiants dans `gitlab/gitlab-oidc`), le
+  pod résout `zitadel.<domaine>` vers le Service Traefik (hostAliases) et tient pour sûre la CA
+  `devzone-ca`. Les comptes créés ainsi restent bloqués jusqu'à leur validation par l'admin root. Pour l'opérateur d'organisations,
   l'agent attend le jeton `iam-admin-pat` écrit par le chart Zitadel (12 min au plus),
   crée une fois le compte machine `devzone-org-operator` (rôle d'instance en lecture seule,
   IAM_OWNER_VIEWER) et range son jeton dans `devzone-system/devzone-org-operator-zitadel`.
