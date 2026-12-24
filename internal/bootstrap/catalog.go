@@ -107,6 +107,14 @@ var catalog = []Module{
 		Requires: []string{"traefik"}, NeedsDomain: true,
 		values: monitoringValues, prepare: monitoringPrepare,
 	},
+	// GitLab : image Omnibus officielle par le chart générique app-template ; base CloudNativePG, compte root
+	// généré dans le cluster (gitlab.go). Mémoire : GitLab (4 Gio demandés) et sa base.
+	{
+		Name: "gitlab", RepoURL: "https://bjw-s-labs.github.io/helm-charts", Chart: "app-template", Version: "5.4.0",
+		Namespace: gitlabNamespace, MemoryBytes: 5 * 1024 * mi,
+		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
+		values: gitlabValues, prepare: gitlabPrepare,
+	},
 	// Opérateur d'organisations : manifestes kustomize du dépôt public, image publiée sur ghcr au même tag ;
 	// compte Zitadel en lecture seule et son jeton créés dans le cluster (operator.go).
 	{
