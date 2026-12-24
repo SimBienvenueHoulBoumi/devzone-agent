@@ -70,6 +70,8 @@ type Cluster interface {
 	DeleteApplication(ctx context.Context, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
+	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).
+	HelmReleasePresent(ctx context.Context, namespace string) (bool, error)
 }
 
 // Installer installe le socle, une fois à la fois, et garde la phase courante pour les messages de vie.
@@ -85,6 +87,8 @@ type Installer struct {
 	phase   string
 	failure string
 	modules []string
+	// external : modules demandés mais déjà installés hors devzone (release Helm), laissés tels quels.
+	external []string
 }
 
 // NewInstaller retourne un Installer qui agit sur cluster.
@@ -101,6 +105,7 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 	}
 	in.phase, in.failure = PhaseInstalling, ""
 	in.modules = names(req.Modules)
+	in.external = nil
 	in.mu.Unlock()
 	// Pourquoi WithoutCancel : une coupure du lien ne doit pas laisser Argo CD à moitié installé.
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runTimeout)
@@ -173,6 +178,21 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	in.setPhase(PhaseApplying)
 	in.overrides = map[string]func(Request) map[string]any{}
 	for _, m := range req.Modules {
+		// Pourquoi : sur le cluster qui héberge la console, traefik, cert-manager, cloudnative-pg et zitadel sont
+		// déjà installés par Helm ; une Application Argo CD dans le même namespace se battrait avec eux.
+		external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
+		if err != nil {
+			return fmt.Errorf("detect %s: %w", m.Name, err)
+		}
+		if external {
+			in.addExternal(m.Name)
+			if m.Name == "cert-manager" && req.Issuer == IssuerSelfSigned {
+				if err := in.applySelfSignedIssuer(ctx); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if err := in.prepareNamespace(ctx, m); err != nil {
 			return err
 		}
@@ -228,6 +248,20 @@ func (in *Installer) applySelfSignedIssuer(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// addExternal retient un module laissé tel quel car installé hors devzone.
+func (in *Installer) addExternal(name string) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.external = append(in.external, name)
+}
+
+// External renvoie les modules demandés mais déjà installés hors devzone, laissés tels quels.
+func (in *Installer) External() []string {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]string(nil), in.external...)
 }
 
 // State renvoie la phase, l'erreur éventuelle et les modules demandés.

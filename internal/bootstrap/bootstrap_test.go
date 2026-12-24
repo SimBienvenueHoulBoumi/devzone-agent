@@ -27,6 +27,13 @@ type recorder struct {
 	secrets    map[string]map[string]string
 	created    []string
 	serviceIPs map[string]string
+	helm       map[string]bool
+}
+
+func (r *recorder) HelmReleasePresent(_ context.Context, namespace string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.helm[namespace], nil
 }
 
 func (r *recorder) GetSecret(_ context.Context, namespace, name string) (map[string]string, bool, error) {
@@ -279,5 +286,75 @@ func TestRemoveIsRefusedDuringAnInstall(t *testing.T) {
 	}
 	if len(rec.deleted) != 0 {
 		t.Errorf("deleted = %v", rec.deleted)
+	}
+}
+
+func TestRunLeavesModulesInstalledOutsideDevzone(t *testing.T) {
+	rec := &recorder{helm: map[string]bool{"cert-manager": true}}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, _ := ParseRequest("modules=cert-manager,harbor;issuer=selfsigned")
+
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	applied := map[string]bool{}
+	for _, a := range rec.applied {
+		applied[a] = true
+	}
+	if applied["Application/devzone-cert-manager"] {
+		t.Error("an Application was created for a module installed outside devzone")
+	}
+	if !applied["Application/devzone-harbor"] {
+		t.Errorf("the other module was not installed: %v", rec.applied)
+	}
+	// L'émetteur autosigné reste appliqué : les modules suivants en dépendent.
+	if !applied["ClusterIssuer/"+SelfSignedIssuer] {
+		t.Errorf("self-signed issuer not applied with an external cert-manager: %v", rec.applied)
+	}
+	for _, ns := range rec.namespaces {
+		if ns == "cert-manager" {
+			t.Error("the namespace of an external module was prepared")
+		}
+	}
+	if ext := in.External(); len(ext) != 1 || ext[0] != "cert-manager" {
+		t.Errorf("External() = %v", ext)
+	}
+}
+
+func TestReporterReportsExternalModules(t *testing.T) {
+	kube := fake.NewClientset()
+	kube.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authorizationv1.SelfSubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{appResource: "ApplicationList"})
+	in := NewInstaller(&recorder{})
+	in.addExternal("traefik")
+	st := NewReporter(kube, dyn, "devzone-agent", in).Status(context.Background())
+	if len(st.Modules) != 1 || st.Modules[0] != (ModuleStatus{Name: "traefik", Sync: SyncExternal, Health: "Healthy"}) {
+		t.Errorf("modules = %+v", st.Modules)
+	}
+}
+
+func TestKubeHelmReleasePresentMatchesDeployedHelmSecretsOnly(t *testing.T) {
+	secret := func(ns, name string, labels map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Secret",
+			"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels},
+		}}
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{secretResource: "SecretList"},
+		secret("traefik", "sh.helm.release.v1.traefik.v1", map[string]any{"owner": "helm", "status": "deployed"}),
+		secret("harbor", "sh.helm.release.v1.harbor.v1", map[string]any{"owner": "helm", "status": "superseded"}),
+		secret("nexus", "nexus-admin", map[string]any{}),
+	)
+	k := &Kube{dyn: dyn}
+	for ns, want := range map[string]bool{"traefik": true, "harbor": false, "nexus": false, "gitlab": false} {
+		got, err := k.HelmReleasePresent(context.Background(), ns)
+		if err != nil || got != want {
+			t.Errorf("HelmReleasePresent(%s) = %v, %v; want %v", ns, got, err, want)
+		}
 	}
 }
