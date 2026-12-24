@@ -172,9 +172,11 @@ func TestRunAppliesTheSelfSignedIssuerAfterCertManager(t *testing.T) {
 	if err := in.Run(context.Background(), req); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	last := rec.applied[len(rec.applied)-1]
-	if last != "ClusterIssuer/"+SelfSignedIssuer {
-		t.Errorf("last applied = %q", last)
+	// Racine autosignée, CA devzone-ca puis émetteur des modules, signé par cette CA.
+	got := strings.Join(rec.applied[len(rec.applied)-3:], ",")
+	want := "ClusterIssuer/devzone-selfsigned-root,Certificate/devzone-ca,ClusterIssuer/" + SelfSignedIssuer
+	if got != want {
+		t.Errorf("last applied = %s", got)
 	}
 }
 
@@ -256,6 +258,24 @@ func (f *fakeZitadel) api(_ context.Context, host, token, method, path string, _
 		}
 	case "/management/v1/users/u9/pats", "/management/v1/users/u7/pats":
 		set(`{"token":"operator-pat"}`)
+	case "/management/v1/projects/_search":
+		if f.existing {
+			set(`{"result":[{"id":"p1"}]}`)
+		} else {
+			set(`{}`)
+		}
+	case "/management/v1/projects":
+		set(`{"id":"p1"}`)
+	case "/management/v1/projects/p1/apps/_search":
+		if f.existing {
+			set(`{"result":[{"id":"a1","oidcConfig":{"clientId":"cid"}}]}`)
+		} else {
+			set(`{}`)
+		}
+	case "/management/v1/projects/p1/apps/oidc":
+		set(`{"clientId":"cid","clientSecret":"csec"}`)
+	case "/management/v1/projects/p1/apps/a1/oidc_config/_generate_client_secret":
+		set(`{"clientSecret":"csec2"}`)
 	}
 	return 200, nil
 }
@@ -327,4 +347,168 @@ func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
 	if !strings.Contains(patch, "--zitadel-host=zitadel.example.org") || !strings.Contains(patch, zitadelInternalURL) {
 		t.Errorf("patch = %s", patch)
 	}
+}
+
+func TestRunPreparesGitlabWithItsDatabaseAndRootAccount(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab;domain=example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	root := rec.secrets["gitlab/gitlab-root"]
+	if root["username"] != "root" || len(root["password"]) < 24 {
+		t.Errorf("root account = %v", root)
+	}
+	config := rec.secrets["gitlab/gitlab-omnibus"]["config"]
+	for _, want := range []string{
+		"external_url 'https://gitlab.example.org'",
+		"gitlab_rails['db_host'] = 'gitlab-db-rw.gitlab.svc.cluster.local'",
+		"gitlab_rails['db_password'] = '" + rec.secrets["gitlab/gitlab-db-app"]["password"] + "'",
+		"postgresql['enable'] = false",
+		"registry['enable'] = false",
+	} {
+		if !strings.Contains(config, want) {
+			t.Errorf("gitlab.rb lacks %q:\n%s", want, config)
+		}
+	}
+	db, app := -1, -1
+	for i, a := range rec.applied {
+		switch a {
+		case "Cluster/gitlab-db":
+			db = i
+		case "Application/devzone-gitlab":
+			app = i
+		}
+	}
+	if db == -1 || app == -1 || db > app {
+		t.Errorf("database not applied before the Application: %v", rec.applied)
+	}
+	if _, err := ParseRequest("modules=traefik,gitlab;domain=example.org"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("gitlab without cloudnative-pg: %v", err)
+	}
+	if _, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("gitlab without a domain: %v", err)
+	}
+}
+
+func TestGitlabValuesServeOmnibusUnderItsHost(t *testing.T) {
+	m, _ := lookup("gitlab")
+	app := Application(m, Request{Domain: "example.org", Issuer: IssuerSelfSigned})
+	source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
+	if source["chart"] != "app-template" || source["repoURL"] != "https://bjw-s-labs.github.io/helm-charts" {
+		t.Errorf("source = %v", source)
+	}
+	values, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject")
+	image, _, _ := unstructured.NestedMap(values, "controllers", "gitlab", "containers", "gitlab", "image")
+	if image["repository"] != gitlabImage || image["tag"] != gitlabImageTag {
+		t.Errorf("image = %v", image)
+	}
+	hosts, _, _ := unstructured.NestedSlice(values, "ingress", "gitlab", "hosts")
+	tls, _, _ := unstructured.NestedSlice(values, "ingress", "gitlab", "tls")
+	if len(hosts) != 1 || hosts[0].(map[string]any)["host"] != "gitlab.example.org" || len(tls) != 1 {
+		t.Errorf("ingress hosts=%v tls=%v", hosts, tls)
+	}
+	env, _, _ := unstructured.NestedMap(values, "controllers", "gitlab", "containers", "gitlab", "env")
+	if _, ok := env["GITLAB_ROOT_PASSWORD"]; !ok {
+		t.Errorf("env = %v", env)
+	}
+}
+
+func gitlabOIDCRecorder() *recorder {
+	return &recorder{
+		secrets:    map[string]map[string]string{"zitadel/iam-admin-pat": {"pat": "admin-pat"}},
+		serviceIPs: map[string]string{"traefik/devzone-traefik": "10.96.0.50"},
+	}
+}
+
+func TestGitlabSignsInWithZitadelBehindTheSelfSignedCA(t *testing.T) {
+	rec := gitlabOIDCRecorder()
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	fake := &fakeZitadel{}
+	in.zitadel = fake.api
+	req, err := ParseRequest("modules=traefik,cert-manager,cloudnative-pg,zitadel,gitlab;domain=example.org;issuer=selfsigned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := rec.secrets["gitlab/gitlab-oidc"]; got["clientId"] != "cid" || got["clientSecret"] != "csec" {
+		t.Errorf("oidc secret = %v", got)
+	}
+	config := rec.secrets["gitlab/gitlab-omnibus"]["config"]
+	for _, want := range []string{
+		"issuer: 'https://zitadel.example.org'",
+		"identifier: 'cid', secret: 'csec',",
+		"redirect_uri: 'https://gitlab.example.org/users/auth/openid_connect/callback'",
+		"gitlab_rails['omniauth_block_auto_created_users'] = true",
+	} {
+		if !strings.Contains(config, want) {
+			t.Errorf("gitlab.rb lacks %q", want)
+		}
+	}
+	var created bool
+	for _, c := range fake.calls {
+		created = created || strings.HasPrefix(c, "POST /management/v1/projects/p1/apps/oidc zitadel.example.org admin-pat")
+	}
+	if !created {
+		t.Errorf("oidc app not created: %v", fake.calls)
+	}
+	app := in.gitlabApplicationForTest(t, req)
+	aliases, _, _ := unstructured.NestedSlice(app, "controllers", "gitlab", "pod", "hostAliases")
+	if len(aliases) != 1 || aliases[0].(map[string]any)["ip"] != "10.96.0.50" {
+		t.Errorf("hostAliases = %v", aliases)
+	}
+	if _, ok, _ := unstructured.NestedMap(app, "persistence", "devzone-ca"); !ok {
+		t.Error("devzone-ca not mounted")
+	}
+}
+
+func TestGitlabRegeneratesTheClientSecretOfAnExistingApp(t *testing.T) {
+	rec := gitlabOIDCRecorder()
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	in.zitadel = (&fakeZitadel{existing: true}).api
+	req, _ := ParseRequest("modules=traefik,cert-manager,cloudnative-pg,zitadel,gitlab;domain=example.org;issuer=selfsigned")
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := rec.secrets["gitlab/gitlab-oidc"]; got["clientId"] != "cid" || got["clientSecret"] != "csec2" {
+		t.Errorf("oidc secret = %v", got)
+	}
+}
+
+func TestGitlabWithoutIssuerKeepsTheLocalSignIn(t *testing.T) {
+	rec := gitlabOIDCRecorder()
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	fake := &fakeZitadel{}
+	in.zitadel = fake.api
+	req, _ := ParseRequest("modules=traefik,cloudnative-pg,zitadel,gitlab;domain=example.org")
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if rec.secrets["gitlab/gitlab-oidc"] != nil || strings.Contains(rec.secrets["gitlab/gitlab-omnibus"]["config"], "omniauth") {
+		t.Error("oidc configured without the self-signed CA")
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("zitadel called: %v", fake.calls)
+	}
+}
+
+// gitlabApplicationForTest : valeurs de l'Application gitlab telles que Run les applique (préparation comprise).
+func (in *Installer) gitlabApplicationForTest(t *testing.T, req Request) map[string]any {
+	t.Helper()
+	m, _ := lookup("gitlab")
+	if f, ok := in.overrides["gitlab"]; ok {
+		m.values = f
+	}
+	values, _, _ := unstructured.NestedMap(Application(m, req).Object, "spec", "source", "helm", "valuesObject")
+	return values
 }

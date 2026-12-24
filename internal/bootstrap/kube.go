@@ -28,9 +28,10 @@ const (
 )
 
 var (
-	crdResource    = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	appResource    = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
-	secretResource = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	crdResource     = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource     = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	secretResource  = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	serviceResource = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -124,6 +125,22 @@ func (k *Kube) GetSecret(ctx context.Context, namespace, name string) (map[strin
 func (k *Kube) CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error {
 	_, err := k.dyn.Resource(secretResource).Namespace(obj.GetNamespace()).Create(ctx, obj, metav1.CreateOptions{FieldManager: FieldManager})
 	return err
+}
+
+// ServiceIP lit spec.clusterIP du Service ; absent, l'adresse est vide (pas une erreur).
+func (k *Kube) ServiceIP(ctx context.Context, namespace, name string) (string, error) {
+	obj, err := k.dyn.Resource(serviceResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	ip, _, _ := unstructured.NestedString(obj.Object, "spec", "clusterIP")
+	if ip == "None" {
+		return "", nil
+	}
+	return ip, nil
 }
 
 // DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
