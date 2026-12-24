@@ -335,11 +335,11 @@ func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
 	m, _ := lookup("devzone-org-operator")
 	app := Application(m, Request{Domain: "example.org"})
 	source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
-	if source["path"] != "config/default" || source["targetRevision"] != operatorVersion || source["chart"] != nil {
+	if source["path"] != "config/default" || source["targetRevision"] != pinned("devzone-org-operator") || source["chart"] != nil {
 		t.Errorf("source = %v", source)
 	}
 	images, _, _ := unstructured.NestedStringSlice(app.Object, "spec", "source", "kustomize", "images")
-	if len(images) != 1 || images[0] != "devzone-org-operator="+operatorImage+":"+operatorVersion {
+	if len(images) != 1 || images[0] != "devzone-org-operator="+operatorImage+":"+pinned("devzone-org-operator") {
 		t.Errorf("images = %v", images)
 	}
 	patches, _, _ := unstructured.NestedSlice(app.Object, "spec", "source", "kustomize", "patches")
