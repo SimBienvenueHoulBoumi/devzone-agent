@@ -26,6 +26,7 @@ type recorder struct {
 	deleted    []string
 	secrets    map[string]map[string]string
 	created    []string
+	serviceIPs map[string]string
 }
 
 func (r *recorder) GetSecret(_ context.Context, namespace, name string) (map[string]string, bool, error) {
@@ -53,6 +54,12 @@ func (r *recorder) CreateSecret(_ context.Context, obj *unstructured.Unstructure
 	r.secrets[key] = data
 	r.created = append(r.created, key)
 	return nil
+}
+
+func (r *recorder) ServiceIP(_ context.Context, namespace, name string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.serviceIPs[namespace+"/"+name], nil
 }
 
 func (r *recorder) DeleteApplication(_ context.Context, name string) error {

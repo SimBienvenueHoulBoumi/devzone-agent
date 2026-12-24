@@ -35,6 +35,11 @@ const (
 	runTimeout = 20 * time.Minute
 	// clusterIssuerCRD : CRD de cert-manager attendue avant l'émetteur autosigné.
 	clusterIssuerCRD = "clusterissuers.cert-manager.io"
+	// certificateCRD : CRD des certificats, attendue avant la CA de l'émetteur autosigné.
+	certificateCRD = "certificates.cert-manager.io"
+	// selfSignedRootIssuer et selfSignedCA : racine autosignée et CA (Secret dans cert-manager) de devzone-selfsigned.
+	selfSignedRootIssuer = "devzone-selfsigned-root"
+	selfSignedCA         = "devzone-ca"
 )
 
 // Phases du socle, rapportées dans chaque message de vie.
@@ -63,14 +68,18 @@ type Cluster interface {
 	CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error
 	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
 	DeleteApplication(ctx context.Context, name string) error
+	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
+	ServiceIP(ctx context.Context, namespace, name string) (string, error)
 }
 
 // Installer installe le socle, une fois à la fois, et garde la phase courante pour les messages de vie.
 type Installer struct {
 	cluster Cluster
 	sleep   func(time.Duration)
-	// zitadel : appels à l'API de Zitadel dans le cluster (module devzone-org-operator) ; remplacé dans les tests.
+	// zitadel : appels à l'API de Zitadel dans le cluster (modules devzone-org-operator, gitlab) ; remplacé dans les tests.
 	zitadel zitadelAPI
+	// overrides : valeurs d'un module calculées par sa préparation (lectures du cluster), pour une installation.
+	overrides map[string]func(Request) map[string]any
 
 	mu      sync.Mutex
 	phase   string
@@ -158,11 +167,15 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 		}
 	}
 	in.setPhase(PhaseApplying)
+	in.overrides = map[string]func(Request) map[string]any{}
 	for _, m := range req.Modules {
 		if m.prepare != nil {
 			if err := m.prepare(ctx, in, req); err != nil {
 				return fmt.Errorf("prepare %s: %w", m.Name, err)
 			}
+		}
+		if f, ok := in.overrides[m.Name]; ok {
+			m.values = f
 		}
 		if err := in.cluster.Apply(ctx, Application(m, req)); err != nil {
 			return fmt.Errorf("application %s: %w", m.Name, err)
@@ -176,19 +189,36 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	return nil
 }
 
-// applySelfSignedIssuer attend la CRD de cert-manager puis applique l'émetteur autosigné.
+// applySelfSignedIssuer attend les CRD de cert-manager puis applique une autorité autosignée : racine
+// (selfSigned), certificat de CA devzone-ca (10 ans) et émetteur devzone-selfsigned qui signe avec elle.
+// Les certificats des modules partagent ainsi une CA stable, que GitLab peut tenir pour sûre (Zitadel).
 func (in *Installer) applySelfSignedIssuer(ctx context.Context) error {
-	if err := in.waitCRDs(ctx, []string{clusterIssuerCRD}, dependencyWait); err != nil {
+	if err := in.waitCRDs(ctx, []string{clusterIssuerCRD, certificateCRD}, dependencyWait); err != nil {
 		return err
 	}
-	err := in.cluster.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "cert-manager.io/v1",
-		"kind":       "ClusterIssuer",
-		"metadata":   map[string]any{"name": SelfSignedIssuer},
-		"spec":       map[string]any{"selfSigned": map[string]any{}},
-	}})
-	if err != nil {
-		return fmt.Errorf("cluster issuer: %w", err)
+	issuer := func(name string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "cert-manager.io/v1", "kind": "ClusterIssuer",
+			"metadata": map[string]any{"name": name}, "spec": spec,
+		}}
+	}
+	objs := []*unstructured.Unstructured{
+		issuer(selfSignedRootIssuer, map[string]any{"selfSigned": map[string]any{}}),
+		{Object: map[string]any{
+			"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+			"metadata": map[string]any{"name": selfSignedCA, "namespace": "cert-manager"},
+			"spec": map[string]any{
+				"isCA": true, "commonName": "devzone CA", "secretName": selfSignedCA, "duration": "87600h",
+				"privateKey": map[string]any{"algorithm": "ECDSA", "size": int64(256)},
+				"issuerRef":  map[string]any{"name": selfSignedRootIssuer, "kind": "ClusterIssuer", "group": "cert-manager.io"},
+			},
+		}},
+		issuer(SelfSignedIssuer, map[string]any{"ca": map[string]any{"secretName": selfSignedCA}}),
+	}
+	for _, o := range objs {
+		if err := in.cluster.Apply(ctx, o); err != nil {
+			return fmt.Errorf("cluster issuer %s %s: %w", o.GetKind(), o.GetName(), err)
+		}
 	}
 	return nil
 }

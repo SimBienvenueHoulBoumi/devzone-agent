@@ -96,6 +96,19 @@ func operatorPrepare(ctx context.Context, in *Installer, req Request) error {
 		return err
 	}
 	host := req.Host("zitadel")
+	return in.withZitadelAdmin(ctx, func(adminToken string) error {
+		token, err := in.operatorToken(ctx, host, adminToken)
+		if err != nil {
+			return err
+		}
+		_, err = in.ensureSecret(ctx, secretSpec{operatorNamespace, operatorSecret, "Opaque", fixed(map[string]string{"pat": token})})
+		return err
+	})
+}
+
+// withZitadelAdmin attend le jeton iam-admin-pat écrit par le chart Zitadel puis appelle f avec lui, jusqu'à
+// son succès, dans la limite de operatorWait (premier démarrage de Zitadel).
+func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken string) error) error {
 	deadline := time.Now().Add(operatorWait)
 	var lastErr error
 	for {
@@ -106,15 +119,12 @@ func operatorPrepare(ctx context.Context, in *Installer, req Request) error {
 		case !found || admin["pat"] == "":
 			lastErr = fmt.Errorf("%w: secret zitadel/%s absent", errZitadelNotReady, zitadelAdminSecret)
 		default:
-			token, err := in.operatorToken(ctx, host, admin["pat"])
-			if err == nil {
-				_, err = in.ensureSecret(ctx, secretSpec{operatorNamespace, operatorSecret, "Opaque", fixed(map[string]string{"pat": token})})
-				return err
+			if lastErr = f(admin["pat"]); lastErr == nil {
+				return nil
 			}
-			lastErr = err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("devzone-org-operator: %w", lastErr)
+			return fmt.Errorf("zitadel: %w", lastErr)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -123,9 +133,9 @@ func operatorPrepare(ctx context.Context, in *Installer, req Request) error {
 	}
 }
 
-// operatorToken trouve ou crée le compte machine, lui donne IAM_OWNER_VIEWER et émet un jeton (PAT).
-func (in *Installer) operatorToken(ctx context.Context, host, adminToken string) (string, error) {
-	call := func(method, path string, body, out any, ok ...int) error {
+// zitadelCall : appel à Zitadel ; un code hors 200, 201 et ok est une erreur (Zitadel pas encore prêt).
+func (in *Installer) zitadelCall(ctx context.Context, host, adminToken string) func(method, path string, body, out any, ok ...int) error {
+	return func(method, path string, body, out any, ok ...int) error {
 		status, err := in.zitadel(ctx, host, adminToken, method, path, body, out)
 		if err != nil {
 			return fmt.Errorf("%w: %s %s: %v", errZitadelNotReady, method, path, err)
@@ -137,6 +147,11 @@ func (in *Installer) operatorToken(ctx context.Context, host, adminToken string)
 		}
 		return fmt.Errorf("%w: %s %s: status %d", errZitadelNotReady, method, path, status)
 	}
+}
+
+// operatorToken trouve ou crée le compte machine, lui donne IAM_OWNER_VIEWER et émet un jeton (PAT).
+func (in *Installer) operatorToken(ctx context.Context, host, adminToken string) (string, error) {
+	call := in.zitadelCall(ctx, host, adminToken)
 	var found struct {
 		Result []struct {
 			ID string `json:"id"`
