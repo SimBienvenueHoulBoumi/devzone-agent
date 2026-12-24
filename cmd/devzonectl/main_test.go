@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
 
@@ -27,6 +29,28 @@ func (n *nopCluster) UpsertConfigMapKey(context.Context, string, string, string,
 	return nil
 }
 func (n *nopCluster) DeploymentReady(context.Context, string, string) (bool, error) { return true, nil }
+
+// fakeArgo records the Argo CD steps instead of touching a cluster.
+type fakeArgo struct {
+	installed int
+	repo      *bootstrap.ConfigRepo
+}
+
+func (f *fakeArgo) InstallArgoCD(context.Context) error { f.installed++; return nil }
+func (f *fakeArgo) ConfigureRepo(_ context.Context, r bootstrap.ConfigRepo) error {
+	f.repo = &r
+	return nil
+}
+
+// useFakeArgo replaces openArgo for the test and returns the recorder.
+func useFakeArgo(t *testing.T) *fakeArgo {
+	t.Helper()
+	f := &fakeArgo{}
+	prev := openArgo
+	openArgo = func(string, string) (argoInstaller, error) { return f, nil }
+	t.Cleanup(func() { openArgo = prev })
+	return f
+}
 
 func opener(c install.Cluster, gotCtx *string) clusterFactory {
 	return func(_, kubeContext string) (install.Cluster, string, error) {
@@ -72,6 +96,7 @@ func TestInstallRefusesBadInputBeforeTouchingTheCluster(t *testing.T) {
 }
 
 func TestOptInCommandsAndVersion(t *testing.T) {
+	useFakeArgo(t)
 	var ctxName string
 	for _, cmd := range []string{"allow-bootstrap", "revoke-bootstrap"} {
 		var out bytes.Buffer
@@ -82,5 +107,77 @@ func TestOptInCommandsAndVersion(t *testing.T) {
 	var out bytes.Buffer
 	if err := run(context.Background(), []string{"version"}, nil, &out, nil); err != nil || strings.TrimSpace(out.String()) != version {
 		t.Errorf("version = %q, %v", out.String(), err)
+	}
+}
+
+func TestInstallWithBootstrapInstallsArgoCDAndTheConfigRepo(t *testing.T) {
+	argo := useFakeArgo(t)
+	tokenFile := t.TempDir() + "/token"
+	if err := os.WriteFile(tokenFile, []byte("secret-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ctxName string
+	var out bytes.Buffer
+	args := []string{"agent", "install", "--platform", "https://devzone.example", "--token", "tok", "--version", "v1.2.3", "--wait", "0",
+		"--allow-bootstrap", "--config-repo", "https://git.example/team/config.git", "--config-path", "envs/dev",
+		"--config-repo-token-file", tokenFile}
+	if err := run(context.Background(), args, nil, &out, opener(&nopCluster{}, &ctxName)); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if argo.installed != 1 || argo.repo == nil {
+		t.Fatalf("argo = %+v", argo)
+	}
+	r := argo.repo
+	if r.URL != "https://git.example/team/config.git" || r.Branch != "main" || r.Path != "envs/dev" ||
+		r.Username != "git" || r.Password != "secret-token" {
+		t.Errorf("repo = %+v", *r)
+	}
+	if strings.Contains(out.String(), "secret-token") {
+		t.Error("the repository token was printed")
+	}
+}
+
+func TestInstallWithoutBootstrapSkipsArgoCD(t *testing.T) {
+	argo := useFakeArgo(t)
+	var ctxName string
+	args := []string{"agent", "install", "--platform", "https://devzone.example", "--token", "tok", "--version", "v1.2.3", "--wait", "0"}
+	if err := run(context.Background(), args, nil, &bytes.Buffer{}, opener(&nopCluster{}, &ctxName)); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if argo.installed != 0 {
+		t.Error("Argo CD installed without the bootstrap opt-in")
+	}
+}
+
+func TestConfigRepoOptionsAreRefusedBeforeTouchingTheCluster(t *testing.T) {
+	useFakeArgo(t)
+	base := []string{"agent", "install", "--platform", "https://devzone.example", "--token", "tok", "--version", "v1.2.3", "--wait", "0"}
+	cases := map[string][]string{
+		"repo without opt-in":   {"--config-repo", "https://git.example/team/config.git"},
+		"branch without repo":   {"--allow-bootstrap", "--config-branch", "dev"},
+		"plain http repo":       {"--allow-bootstrap", "--config-repo", "http://git.example/team/config.git"},
+		"path leaving the repo": {"--allow-bootstrap", "--config-repo", "git@git.example:team/config.git", "--config-path", "../x"},
+	}
+	for name, extra := range cases {
+		c := &nopCluster{}
+		var ctxName string
+		if err := run(context.Background(), append(append([]string{}, base...), extra...), nil, &bytes.Buffer{}, opener(c, &ctxName)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if c.applied != 0 {
+			t.Errorf("%s: cluster touched before validation", name)
+		}
+	}
+}
+
+func TestAllowBootstrapRegistersTheConfigRepo(t *testing.T) {
+	argo := useFakeArgo(t)
+	var ctxName string
+	args := []string{"agent", "allow-bootstrap", "--config-repo", "git@github.com:team/config.git", "--config-branch", "prod"}
+	if err := run(context.Background(), args, nil, &bytes.Buffer{}, opener(&nopCluster{}, &ctxName)); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if argo.installed != 1 || argo.repo == nil || argo.repo.Branch != "prod" || argo.repo.Path != "." {
+		t.Errorf("argo = %+v repo = %+v", argo, argo.repo)
 	}
 }
