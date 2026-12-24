@@ -228,6 +228,8 @@ func (f *fakeConsole) Modules(context.Context) ([]bootstrap.ModuleStatus, error)
 	}
 	return out, nil
 }
+func (f *fakeConsole) Close() { f.steps = append(f.steps, "close") }
+
 func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]string, error) {
 	f.steps = append(f.steps, "base")
 	f.req = req
@@ -254,8 +256,13 @@ func TestConsoleInstallInstallsTheBaseThenTheConsole(t *testing.T) {
 	if f.req.Domain != "acme.example" || len(f.req.Modules) != len(console.BaseModules) {
 		t.Errorf("base request = %+v", f.req)
 	}
-	if !strings.Contains(out.String(), "console running in namespace devzone-sentinel") {
-		t.Errorf("output = %q", out.String())
+	for _, want := range []string{"console running in namespace devzone-sentinel", "https://acme.example", "admin@devzone.zitadel.acme.example"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q: %q", want, out.String())
+		}
+	}
+	if f.steps[len(f.steps)-1] != "close" {
+		t.Errorf("the Zitadel access is not closed: %v", f.steps)
 	}
 }
 

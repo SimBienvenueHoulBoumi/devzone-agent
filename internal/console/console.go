@@ -36,9 +36,9 @@ const (
 // readyPoll : intervalle de lecture de l'état des modules et des déploiements ; raccourci dans les tests.
 var readyPoll = 5 * time.Second
 
-// BaseModules : modules du catalogue dont la console a besoin (entrée, certificats, base, identité), installés
+// BaseModules : modules du catalogue dont la console a besoin (entrée, certificats, base, identité, SSO), installés
 // par le même code que l'agent ; un module déjà présent hors devzone (release Helm) est laissé tel quel.
-var BaseModules = []string{"traefik", "cert-manager", "cloudnative-pg", "zitadel"}
+var BaseModules = []string{"traefik", "cert-manager", "cloudnative-pg", "zitadel", "sso"}
 
 // Deployments : déploiements de la console attendus prêts en fin d'installation.
 var Deployments = []string{"sentinel", "sentinel-web"}
@@ -64,6 +64,8 @@ type Options struct {
 	Namespace     string
 	SentinelImage string
 	WebImage      string
+	// Issuer : ClusterIssuer cert-manager du certificat de la console (celui des modules du socle).
+	Issuer string
 }
 
 // Defaults : options d'une installation sur domain, avec les images épinglées dans versions.yaml.
@@ -73,6 +75,7 @@ func Defaults(domain string) Options {
 		Namespace:     Namespace,
 		SentinelImage: ImageRegistry + "devzone-sentinel:" + bootstrap.ConsoleVersion("sentinel"),
 		WebImage:      ImageRegistry + "devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"),
+		Issuer:        bootstrap.SelfSignedIssuer,
 	}
 }
 
@@ -81,8 +84,10 @@ func (o Options) Validate() error {
 	if len(o.Domain) > 253 || !domainRe.MatchString(o.Domain) {
 		return fmt.Errorf("%w: domain %q", ErrInvalidOptions, o.Domain)
 	}
-	if !domainRe.MatchString(o.Namespace+".x") || strings.Contains(o.Namespace, ".") {
-		return fmt.Errorf("%w: namespace %q", ErrInvalidOptions, o.Namespace)
+	for name, v := range map[string]string{"namespace": o.Namespace, "issuer": o.Issuer} {
+		if !domainRe.MatchString(v+".x") || strings.Contains(v, ".") {
+			return fmt.Errorf("%w: %s %q", ErrInvalidOptions, name, v)
+		}
 	}
 	for _, img := range []string{o.SentinelImage, o.WebImage} {
 		if !imageRe.MatchString(img) {

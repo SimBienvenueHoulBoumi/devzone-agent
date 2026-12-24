@@ -32,10 +32,20 @@ const (
 // zitadelAPI : appel JSON à Zitadel ; status est le code HTTP de la réponse.
 type zitadelAPI func(ctx context.Context, host, token, method, path string, in, out any) (status int, err error)
 
-// newZitadelHTTP appelle Zitadel par son service interne.
+// newZitadelHTTP appelle Zitadel par son service interne (l'agent tourne dans le cluster).
 func newZitadelHTTP() zitadelAPI {
+	return newZitadelHTTPVia(func(context.Context) (string, error) { return zitadelInternalURL, nil }, func() {})
+}
+
+// newZitadelHTTPVia appelle Zitadel à l'adresse que donne base ; un échec de connexion appelle broken, qui
+// permet de rouvrir l'accès (redirection de port depuis un poste) à l'appel suivant.
+func newZitadelHTTPVia(base func(ctx context.Context) (string, error), broken func()) zitadelAPI {
 	client := &http.Client{Timeout: 15 * time.Second}
 	return func(ctx context.Context, host, token, method, path string, in, out any) (int, error) {
+		url, err := base(ctx)
+		if err != nil {
+			return 0, err
+		}
 		var body io.Reader
 		if in != nil {
 			payload, err := json.Marshal(in)
@@ -44,7 +54,7 @@ func newZitadelHTTP() zitadelAPI {
 			}
 			body = bytes.NewReader(payload)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, zitadelInternalURL+path, body)
+		req, err := http.NewRequestWithContext(ctx, method, url+path, body)
 		if err != nil {
 			return 0, err
 		}
@@ -53,6 +63,7 @@ func newZitadelHTTP() zitadelAPI {
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
+			broken()
 			return 0, err
 		}
 		defer resp.Body.Close()

@@ -298,3 +298,112 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
+---
+# Exposition : l'identité venue du client est effacée, puis seul oauth2-proxy la pose (middlewares du module sso).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-identity
+  namespace: {{ .Namespace }}
+spec:
+  headers:
+    customRequestHeaders:
+      X-Auth-Request-User: ""
+      X-Auth-Request-Email: ""
+      X-Auth-Request-Groups: ""
+---
+# Interface et API derrière le SSO : connecté et porteur du rôle portail (sso-sso-portail).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel
+  namespace: {{ .Namespace }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Issuer }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd,sso-sso-portail@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [{{ .Domain }}]
+      secretName: sentinel-tls
+  rules:
+    - host: {{ .Domain }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel-web
+                port:
+                  name: http
+---
+# Santé sans SSO (sondes extérieures, supervision).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-healthz
+  namespace: {{ .Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [{{ .Domain }}]
+      secretName: sentinel-tls
+  rules:
+    - host: {{ .Domain }}
+      http:
+        paths:
+          - path: /healthz
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel
+                port:
+                  name: http
+---
+# Événements des sondes : POST seulement, sans SSO (authentifiés par le jeton des sondes).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sentinel-events
+  namespace: {{ .Namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ .Domain }}`) && Path(`/api/events`) && Method(`POST`)
+      priority: 100
+      middlewares:
+        - name: strip-identity
+      services:
+        - name: sentinel
+          port: http
+  tls:
+    secretName: sentinel-tls
+---
+# Point d'entrée des agents, sans SSO (authentifiés par leur jeton d'enregistrement puis leur clé).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sentinel-agents
+  namespace: {{ .Namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ .Domain }}`) && PathPrefix(`/api/agents`)
+      priority: 200
+      middlewares:
+        - name: strip-identity
+      services:
+        - name: sentinel
+          port: http
+  tls:
+    secretName: sentinel-tls

@@ -11,6 +11,8 @@ modules:
   kyverno: "3.10.0"
   harbor: "1.20.0"
   zitadel: "10.5.0"
+  # Chart oauth2-proxy du module sso.
+  sso: "10.7.4"
   nexus: "5.28.0"
   monitoring: "96.9.5"
   gitlab: "5.4.0"
