@@ -143,6 +143,21 @@ func (k *Kube) ServiceIP(ctx context.Context, namespace, name string) (string, e
 	return ip, nil
 }
 
+// HelmReleasePresent cherche un Secret de release Helm déployée dans le namespace. Argo CD rend les charts sans
+// créer ces Secrets : seule une installation Helm hors devzone les laisse.
+func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, error) {
+	list, err := k.dyn.Resource(secretResource).Namespace(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "owner=helm,status=deployed", Limit: 1,
+	})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(list.Items) > 0, nil
+}
+
 // DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
 func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	policy := metav1.DeletePropagationForeground
@@ -152,6 +167,9 @@ func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	}
 	return err
 }
+
+// SyncExternal : état de synchronisation d'un module installé hors devzone (pas d'Application Argo CD).
+const SyncExternal = "External"
 
 // ModuleStatus : état d'un module, lu dans son Application Argo CD.
 type ModuleStatus struct {
@@ -208,9 +226,23 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 // Sans Argo CD (pas encore installé), la liste des modules est vide.
 func (r *Reporter) Status(ctx context.Context) *Status {
 	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
+	var external []string
 	if r.installer != nil {
 		st.Phase, st.Error, _ = r.installer.State()
+		external = r.installer.External()
 	}
+	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
+	defer func() {
+		seen := map[string]bool{}
+		for _, m := range st.Modules {
+			seen[m.Name] = true
+		}
+		for _, name := range external {
+			if !seen[name] {
+				st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: SyncExternal, Health: "Healthy"})
+			}
+		}
+	}()
 	list, err := r.dyn.Resource(appResource).Namespace(ArgoNamespace).List(ctx, metav1.ListOptions{LabelSelector: ModuleLabel})
 	if err != nil {
 		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !apierrors.IsForbidden(err) {
