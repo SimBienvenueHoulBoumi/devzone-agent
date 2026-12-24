@@ -27,6 +27,8 @@ type Module struct {
 	Requires []string
 	// NeedsDomain : le module publie une adresse sous le domaine signé (domain=…).
 	NeedsDomain bool
+	// NeedsIssuer : le module monte la CA de son certificat (issuer=selfsigned obligatoire).
+	NeedsIssuer bool
 	// Platform : module du socle (classe devzone-platform) ; sinon service (classe devzone-services).
 	Platform bool
 	// kustomize calcule les réglages kustomize d'un module publié par Path (images, correctifs).
@@ -92,6 +94,14 @@ var catalog = []Module{
 		Namespace: "zitadel", MemoryBytes: 1536 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: zitadelValues, prepare: zitadelPrepare,
+	},
+	// SSO : oauth2-proxy (chart officiel) devant les services, connexion par Zitadel ; projet, rôles, action et
+	// application OIDC créés dans Zitadel par l'agent, middlewares Traefik sso-<rôle> (sso.go).
+	{
+		Name: "sso", Platform: true, RepoURL: "https://oauth2-proxy.github.io/manifests", Chart: "oauth2-proxy", Version: pinned("sso"),
+		Namespace: ssoNamespace, MemoryBytes: 128 * mi,
+		Requires: []string{"traefik", "cert-manager", "zitadel"}, NeedsDomain: true, NeedsIssuer: true,
+		values: ssoValues, prepare: ssoPrepare,
 	},
 	// Nexus CE : pas de chart officiel CE (nxrm-ha impose la licence Pro) ; chart communautaire maintenu,
 	// base H2 embarquée, mot de passe root généré par l'agent (nexus.go).
@@ -197,6 +207,9 @@ func ParseRequest(params string) (Request, error) {
 		}
 		if m.NeedsDomain && req.Domain == "" {
 			return Request{}, fmt.Errorf("%w: %s requires a domain", ErrInvalidRequest, m.Name)
+		}
+		if m.NeedsIssuer && req.Issuer == "" {
+			return Request{}, fmt.Errorf("%w: %s requires an issuer", ErrInvalidRequest, m.Name)
 		}
 		req.Modules = append(req.Modules, m)
 	}

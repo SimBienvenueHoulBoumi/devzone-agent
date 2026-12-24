@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/console"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
 
@@ -197,5 +199,88 @@ func TestAllowBootstrapPassesTheAppNamespaces(t *testing.T) {
 		nil, &bytes.Buffer{}, opener(&nopCluster{}, &ctxName))
 	if err == nil {
 		t.Error("--config-app-namespaces without --config-repo was accepted")
+	}
+}
+
+// fakeConsole enregistre l'ordre des étapes de console install.
+type fakeConsole struct {
+	steps    []string
+	req      bootstrap.Request
+	external []string
+}
+
+func (f *fakeConsole) Apply(_ context.Context, o *unstructured.Unstructured) error {
+	f.steps = append(f.steps, "apply "+o.GetKind())
+	return nil
+}
+func (f *fakeConsole) GetSecret(context.Context, string, string) (map[string]string, bool, error) {
+	return nil, false, nil
+}
+func (f *fakeConsole) CreateSecret(context.Context, *unstructured.Unstructured) error { return nil }
+func (f *fakeConsole) DeploymentReady(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (f *fakeConsole) Modules(context.Context) ([]bootstrap.ModuleStatus, error) {
+	f.steps = append(f.steps, "modules")
+	var out []bootstrap.ModuleStatus
+	for _, m := range f.req.Modules {
+		out = append(out, bootstrap.ModuleStatus{Name: m.Name, Sync: "Synced", Health: "Healthy"})
+	}
+	return out, nil
+}
+func (f *fakeConsole) Close() { f.steps = append(f.steps, "close") }
+
+func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]string, error) {
+	f.steps = append(f.steps, "base")
+	f.req = req
+	return f.external, nil
+}
+
+func withConsole(t *testing.T, f *fakeConsole) {
+	t.Helper()
+	prev := openConsole
+	openConsole = func(string, string) (consoleTarget, error) { return f, nil }
+	t.Cleanup(func() { openConsole = prev })
+}
+
+func TestConsoleInstallInstallsTheBaseThenTheConsole(t *testing.T) {
+	f := &fakeConsole{}
+	withConsole(t, f)
+	var out strings.Builder
+	if err := run(context.Background(), []string{"console", "install", "--domain", "acme.example"}, nil, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.steps) < 3 || f.steps[0] != "base" || f.steps[1] != "modules" || f.steps[2] != "apply Namespace" {
+		t.Fatalf("steps = %v, want base, health check, then the console", f.steps)
+	}
+	if f.req.Domain != "acme.example" || len(f.req.Modules) != len(console.BaseModules) {
+		t.Errorf("base request = %+v", f.req)
+	}
+	for _, want := range []string{"console running in namespace devzone-sentinel", "https://acme.example", "admin@devzone.zitadel.acme.example"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q: %q", want, out.String())
+		}
+	}
+	if f.steps[len(f.steps)-1] != "close" {
+		t.Errorf("the Zitadel access is not closed: %v", f.steps)
+	}
+}
+
+func TestConsoleInstallRefusesBadInputBeforeTouchingTheCluster(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no domain":      {"console", "install"},
+		"invalid domain": {"console", "install", "--domain", "Not A Domain"},
+		"extra argument": {"console", "install", "--domain", "acme.example", "extra"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeConsole{}
+			withConsole(t, f)
+			if err := run(context.Background(), args, nil, io.Discard, nil); err == nil {
+				t.Fatal("accepted")
+			}
+			if len(f.steps) != 0 {
+				t.Errorf("cluster touched: %v", f.steps)
+			}
+		})
 	}
 }

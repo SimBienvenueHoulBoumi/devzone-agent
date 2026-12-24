@@ -1,0 +1,409 @@
+# Console devzone (sentinel et son interface) : objets appliqués à chaque installation, rendus par console.go.
+# Les secrets générés et les ConfigMaps modifiées depuis la console sont créés à part, seulement s'ils manquent.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sentinel
+  namespace: {{ .Namespace }}
+---
+# Lecture seule du cluster : inventaire, métriques et état des Applications pour la supervision.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sentinel-lecture
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes, namespaces]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, replicasets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [nodes, pods]
+    verbs: [get, list]
+  - apiGroups: [argoproj.io]
+    resources: [applications, applicationsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling.k8s.io]
+    resources: [verticalpodautoscalers]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sentinel-lecture
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sentinel-lecture
+subjects:
+  - kind: ServiceAccount
+    name: sentinel
+    namespace: {{ .Namespace }}
+---
+# Écriture limitée à sa propre configuration (réglages, registre des clusters, secret des réglages).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sentinel-configuration
+  namespace: {{ .Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sentinel-settings, sentinel-clusters]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [sentinel-secrets]
+    verbs: [get, list, watch, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sentinel-configuration
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sentinel-configuration
+subjects:
+  - kind: ServiceAccount
+    name: sentinel
+    namespace: {{ .Namespace }}
+---
+# Réglages et registre des clusters, écrits par la console : appliqués sans données, l'application côté serveur
+# ne retire jamais les clés écrites par la sentinelle (elles appartiennent à son gestionnaire de champs).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sentinel-settings
+  namespace: {{ .Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sentinel-clusters
+  namespace: {{ .Namespace }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sentinel-metrics
+  namespace: {{ .Namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: sentinel
+spec:
+  selector:
+    app.kubernetes.io/name: sentinel
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: sentinel
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinel
+    spec:
+      serviceAccountName: sentinel
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sentinel
+          image: {{ .SentinelImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: GROUPS_HEADER
+              value: X-Auth-Request-Groups
+            - name: METRICS_DIR
+              value: /data/metrics
+            - name: SETTINGS_CONFIGMAP
+              value: sentinel-settings
+            - name: SETTINGS_SECRET
+              value: sentinel-secrets
+            - name: CLUSTERS_CONFIGMAP
+              value: sentinel-clusters
+            - name: PLATFORM_URL
+              value: https://{{ .Domain }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/devzone-ca
+            - name: DRY_RUN
+              value: "true"
+            - name: EVENTS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-events-token
+                  key: token
+            - name: DEPLOY_DOMAIN
+              value: {{ .Domain }}
+            - name: AGENT_SIGNING_KEY_FILE
+              value: /etc/devzone-sentinel/signing-key/privateKey
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - name: metrics
+              mountPath: /data/metrics
+            - name: devzone-ca
+              mountPath: /etc/devzone-ca
+              readOnly: true
+            - name: agent-signing-key
+              mountPath: /etc/devzone-sentinel/signing-key
+              readOnly: true
+      volumes:
+        - name: metrics
+          persistentVolumeClaim:
+            claimName: sentinel-metrics
+        # Autorité de certification privée de l'organisation, facultative (ConfigMap devzone-ca).
+        - name: devzone-ca
+          configMap:
+            name: devzone-ca
+            optional: true
+        - name: agent-signing-key
+          secret:
+            secretName: sentinel-agent-signing-key
+            defaultMode: 292
+            items:
+              - key: privateKey
+                path: privateKey
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-web
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: sentinel-web
+spec:
+  selector:
+    app.kubernetes.io/name: sentinel-web
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-web
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: sentinel-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinel-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinel-web
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sentinel-web
+          image: {{ .WebImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: SENTINEL_API_URL
+              value: http://sentinel.{{ .Namespace }}.svc.cluster.local:8080
+            - name: GROUPS_HEADER
+              value: X-Auth-Request-Groups
+            - name: NEXT_TELEMETRY_DISABLED
+              value: "1"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+---
+# Exposition : l'identité venue du client est effacée, puis seul oauth2-proxy la pose (middlewares du module sso).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-identity
+  namespace: {{ .Namespace }}
+spec:
+  headers:
+    customRequestHeaders:
+      X-Auth-Request-User: ""
+      X-Auth-Request-Email: ""
+      X-Auth-Request-Groups: ""
+---
+# Interface et API derrière le SSO : connecté et porteur du rôle portail (sso-sso-portail).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel
+  namespace: {{ .Namespace }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Issuer }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd,sso-sso-portail@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [{{ .Domain }}]
+      secretName: sentinel-tls
+  rules:
+    - host: {{ .Domain }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel-web
+                port:
+                  name: http
+---
+# Santé sans SSO (sondes extérieures, supervision).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-healthz
+  namespace: {{ .Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [{{ .Domain }}]
+      secretName: sentinel-tls
+  rules:
+    - host: {{ .Domain }}
+      http:
+        paths:
+          - path: /healthz
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel
+                port:
+                  name: http
+---
+# Événements des sondes : POST seulement, sans SSO (authentifiés par le jeton des sondes).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sentinel-events
+  namespace: {{ .Namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ .Domain }}`) && Path(`/api/events`) && Method(`POST`)
+      priority: 100
+      middlewares:
+        - name: strip-identity
+      services:
+        - name: sentinel
+          port: http
+  tls:
+    secretName: sentinel-tls
+---
+# Point d'entrée des agents, sans SSO (authentifiés par leur jeton d'enregistrement puis leur clé).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sentinel-agents
+  namespace: {{ .Namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ .Domain }}`) && PathPrefix(`/api/agents`)
+      priority: 200
+      middlewares:
+        - name: strip-identity
+      services:
+        - name: sentinel
+          port: http
+  tls:
+    secretName: sentinel-tls

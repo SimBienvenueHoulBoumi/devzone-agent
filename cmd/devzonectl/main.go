@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/console"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
 
@@ -30,6 +31,7 @@ const usage = `usage:
                            [config repository options]
   devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
   devzonectl agent revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
+  devzonectl console install --domain <domain> [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -162,6 +164,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 		_, err := fmt.Fprintln(out, version)
 		return err
 	}
+	if len(args) >= 2 && args[0] == "console" && args[1] == "install" {
+		return runConsoleInstall(ctx, args[2:], out)
+	}
 	if len(args) < 2 || args[0] != "agent" {
 		return errors.New(usage)
 	}
@@ -265,4 +270,105 @@ func runOptIn(ctx context.Context, command string, args []string, out io.Writer,
 		return setupArgo(ctx, *kubeconfig, *kubeCtx, repo, out)
 	}
 	return install.Revoke(ctx, name, cluster, out)
+}
+
+// consoleTarget : le cluster où la console est installée, avec les droits du kubeconfig de l'administrateur.
+type consoleTarget interface {
+	console.Cluster
+	console.ModuleLister
+	// InstallBase installe Argo CD et les modules du socle ; renvoie ceux laissés tels quels (déjà installés).
+	InstallBase(ctx context.Context, req bootstrap.Request) (external []string, err error)
+	// Close libère l'accès ouvert vers Zitadel pendant l'installation.
+	Close()
+}
+
+// ownerTarget : bootstrap.Kube sans impersonation et l'installateur des modules de l'agent.
+type ownerTarget struct {
+	*bootstrap.Kube
+	installer *bootstrap.Installer
+}
+
+func (t ownerTarget) Close() { t.installer.Close() }
+
+func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]string, error) {
+	if err := t.installer.Run(ctx, req); err != nil {
+		return nil, err
+	}
+	return t.installer.External(), nil
+}
+
+// openConsole ouvre le cluster du kubeconfig avec ses propres droits ; remplacée dans les tests.
+var openConsole = func(kubeconfig, kubeContext string) (consoleTarget, error) {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfig != "" {
+		rules.ExplicitPath = kubeconfig
+	}
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules,
+		&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	kube, err := bootstrap.NewOwnerKube(cfg)
+	if err != nil {
+		return nil, err
+	}
+	installer := bootstrap.NewInstaller(kube)
+	// Pourquoi : devzonectl tourne sur le poste de l'administrateur, hors du cluster, où le service de
+	// Zitadel ne répond pas ; la configuration du SSO passe par une redirection de port.
+	installer.UseZitadelForward(cfg)
+	return ownerTarget{Kube: kube, installer: installer}, nil
+}
+
+// consoleSignIn : première connexion ; le mot de passe reste dans le cluster, seule la commande qui le lit est affichée.
+const consoleSignIn = `
+open https://%s and sign in as admin@devzone.zitadel.%s, password:
+  kubectl -n zitadel get secret zitadel-admin -o jsonpath='{.data.password}' | base64 -d
+(certificates come from the devzone-ca authority: kubectl -n cert-manager get secret devzone-ca -o jsonpath='{.data.ca\.crt}' | base64 -d)
+`
+
+// runConsoleInstall installe la console d'une organisation : socle (Argo CD, entrée, certificats, base,
+// identité) par le code de l'agent, attente de sa santé, puis sentinel et son interface depuis les images
+// publiées. Relancée, elle met à jour sans toucher aux secrets déjà générés.
+func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("console install", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	domain := fs.String("domain", "", "")
+	kubeCtx := fs.String("context", "", "")
+	kubeconfig := fs.String("kubeconfig", "", "")
+	wait := fs.Duration("wait", 30*time.Minute, "")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if fs.NArg() > 0 || *domain == "" {
+		return fmt.Errorf("console install: --domain is required\n%s", usage)
+	}
+	opts := console.Defaults(*domain)
+	if err := opts.Validate(); err != nil {
+		return err
+	}
+	req, err := opts.Request()
+	if err != nil {
+		return err
+	}
+	target, err := openConsole(*kubeconfig, *kubeCtx)
+	if err != nil {
+		return fmt.Errorf("kubeconfig: %w", err)
+	}
+	defer target.Close()
+	fmt.Fprintf(out, "… installing Argo CD and the base modules: %s\n", strings.Join(console.BaseModules, ", "))
+	external, err := target.InstallBase(ctx, req)
+	if err != nil {
+		return fmt.Errorf("base modules: %w", err)
+	}
+	if err := console.WaitModules(ctx, target, console.BaseModules, external, *wait); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "✔ base modules healthy")
+	if err := console.Install(ctx, target, opts, *wait); err != nil {
+		return fmt.Errorf("console: %w", err)
+	}
+	fmt.Fprintf(out, "✔ console running in namespace %s (sentinel %s, sentinel-web %s)\n", opts.Namespace,
+		bootstrap.ConsoleVersion("sentinel"), bootstrap.ConsoleVersion("sentinel-web"))
+	fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
+	return nil
 }

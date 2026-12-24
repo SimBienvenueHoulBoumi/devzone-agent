@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -32,4 +33,13 @@ func TestMustVersionsRefusesUnknownKeys(t *testing.T) {
 		}
 	}()
 	mustVersions([]byte("modules: {}\nextra: 1\n"))
+}
+
+func TestEveryConsoleComponentHasAReleaseTag(t *testing.T) {
+	tag := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	for _, c := range []string{"sentinel", "sentinel-web"} {
+		if v := ConsoleVersion(c); !tag.MatchString(v) {
+			t.Errorf("console %s = %q, want vX.Y.Z (a published image tag)", c, v)
+		}
+	}
 }

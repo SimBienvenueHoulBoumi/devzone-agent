@@ -17,6 +17,7 @@ type pinnedVersions struct {
 		Digest string `json:"digest"`
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
+	Console map[string]string `json:"console"`
 }
 
 var versions = mustVersions(versionsFile)
@@ -34,6 +35,16 @@ func pinned(module string) string {
 	v, ok := versions.Modules[module]
 	if !ok || v == "" {
 		panic("versions.yaml: no version for module " + module)
+	}
+	return v
+}
+
+// ConsoleVersion renvoie la version épinglée d'un composant de la console (sentinel, sentinel-web) ;
+// une absence est une erreur de construction (testée).
+func ConsoleVersion(component string) string {
+	v, ok := versions.Console[component]
+	if !ok || v == "" {
+		panic("versions.yaml: no version for console component " + component)
 	}
 	return v
 }
