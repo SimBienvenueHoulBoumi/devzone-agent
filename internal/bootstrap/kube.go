@@ -67,6 +67,11 @@ func (k *Kube) EnsureNamespace(ctx context.Context, name string) error {
 
 // Apply applique l'objet côté serveur ; la découverte est relue si le type vient d'apparaître (CRD).
 func (k *Kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error {
+	return k.ApplyAs(ctx, FieldManager, obj)
+}
+
+// ApplyAs applique l'objet côté serveur sous le gestionnaire de champs donné.
+func (k *Kube) ApplyAs(ctx context.Context, manager string, obj *unstructured.Unstructured) error {
 	gvk := obj.GroupVersionKind()
 	mapping, err := k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	if meta.IsNoMatchError(err) {
@@ -80,7 +85,7 @@ func (k *Kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error 
 	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
 		ri = k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace())
 	}
-	_, err = ri.Apply(ctx, obj.GetName(), obj, metav1.ApplyOptions{FieldManager: FieldManager, Force: true})
+	_, err = ri.Apply(ctx, obj.GetName(), obj, metav1.ApplyOptions{FieldManager: manager, Force: true})
 	return err
 }
 

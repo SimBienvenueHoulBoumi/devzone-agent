@@ -34,7 +34,8 @@ const usage = `usage:
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
   --config-repo <https://…|ssh://…|git@host:path> [--config-branch <main>] [--config-path <.>]
-  [--config-repo-username <git> --config-repo-token-file <file> | --config-repo-ssh-key <file>]`
+  [--config-repo-username <git> --config-repo-token-file <file> | --config-repo-ssh-key <file>]
+  [--config-app-namespaces <ns,…>]   namespaces whose Applications Argo CD also follows`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -80,7 +81,7 @@ var openArgo = func(kubeconfig, kubeContext string) (argoInstaller, error) {
 
 // repoFlags : options du dépôt de configuration, communes à install et allow-bootstrap.
 type repoFlags struct {
-	url, branch, path, username, tokenFile, sshKeyFile *string
+	url, branch, path, username, tokenFile, sshKeyFile, appNamespaces *string
 }
 
 func addRepoFlags(fs *flag.FlagSet) repoFlags {
@@ -91,6 +92,8 @@ func addRepoFlags(fs *flag.FlagSet) repoFlags {
 		username:   fs.String("config-repo-username", "", ""),
 		tokenFile:  fs.String("config-repo-token-file", "", ""),
 		sshKeyFile: fs.String("config-repo-ssh-key", "", ""),
+		// Namespaces dont Argo CD suit aussi les Applications, séparés par des virgules.
+		appNamespaces: fs.String("config-app-namespaces", "", ""),
 	}
 }
 
@@ -98,12 +101,16 @@ func addRepoFlags(fs *flag.FlagSet) repoFlags {
 // Pourquoi des fichiers : le jeton d'accès n'apparaît ni dans la commande, ni dans l'historique du shell.
 func (f repoFlags) repo() (*bootstrap.ConfigRepo, error) {
 	if *f.url == "" {
-		if *f.branch != "" || *f.path != "" || *f.username != "" || *f.tokenFile != "" || *f.sshKeyFile != "" {
+		if *f.branch != "" || *f.path != "" || *f.username != "" || *f.tokenFile != "" || *f.sshKeyFile != "" ||
+			*f.appNamespaces != "" {
 			return nil, errors.New("config repository options need --config-repo")
 		}
 		return nil, nil
 	}
 	r := bootstrap.ConfigRepo{URL: *f.url, Branch: *f.branch, Path: *f.path, Username: *f.username}
+	if *f.appNamespaces != "" {
+		r.AppNamespaces = strings.Split(*f.appNamespaces, ",")
+	}
 	if *f.tokenFile != "" {
 		b, err := os.ReadFile(*f.tokenFile)
 		if err != nil {
