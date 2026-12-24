@@ -145,6 +145,22 @@ func ApplicationName(m Module) string {
 // (ordre du catalogue) : namespace et valeurs par défaut, préparation (secrets générés, base) et Application ;
 // l'émetteur autosigné suit cert-manager ; avec Kyverno, les politiques de priorité viennent en dernier.
 func (in *Installer) Run(ctx context.Context, req Request) error {
+	if err := in.InstallArgoCD(ctx); err != nil {
+		return err
+	}
+	in.setPhase(PhaseApplying)
+	in.overrides = map[string]func(Request) map[string]any{}
+	for _, m := range req.Modules {
+		if err := in.installModule(ctx, m, req); err != nil {
+			return err
+		}
+	}
+	return in.applyPriorityPolicies(ctx, req)
+}
+
+// InstallArgoCD installe Argo CD (namespace, CRD attendues, reste du manifeste) et les classes de priorité.
+// Idempotent : appelée à l'installation de l'agent (devzonectl) puis à chaque bootstrap.
+func (in *Installer) InstallArgoCD(ctx context.Context) error {
 	objs, err := decode(argocdManifest)
 	if err != nil {
 		return fmt.Errorf("argo cd manifest: %w", err)
@@ -172,48 +188,47 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 			return fmt.Errorf("apply %s %s: %w", o.GetKind(), o.GetName(), err)
 		}
 	}
-	if err := in.applyPriorityClasses(ctx); err != nil {
-		return err
+	return in.applyPriorityClasses(ctx)
+}
+
+// installModule installe un module : laissé tel quel s'il est déjà installé hors devzone, sinon namespace et
+// valeurs par défaut, préparation et Application ; l'émetteur autosigné suit cert-manager.
+func (in *Installer) installModule(ctx context.Context, m Module, req Request) error {
+	// Pourquoi : sur le cluster qui héberge la console, traefik, cert-manager, cloudnative-pg et zitadel sont
+	// déjà installés par Helm ; une Application Argo CD dans le même namespace se battrait avec eux.
+	external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
+	if err != nil {
+		return fmt.Errorf("detect %s: %w", m.Name, err)
 	}
-	in.setPhase(PhaseApplying)
-	in.overrides = map[string]func(Request) map[string]any{}
-	for _, m := range req.Modules {
-		// Pourquoi : sur le cluster qui héberge la console, traefik, cert-manager, cloudnative-pg et zitadel sont
-		// déjà installés par Helm ; une Application Argo CD dans le même namespace se battrait avec eux.
-		external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
-		if err != nil {
-			return fmt.Errorf("detect %s: %w", m.Name, err)
-		}
-		if external {
-			in.addExternal(m.Name)
-			if m.Name == "cert-manager" && req.Issuer == IssuerSelfSigned {
-				if err := in.applySelfSignedIssuer(ctx); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		if err := in.prepareNamespace(ctx, m); err != nil {
-			return err
-		}
-		if m.prepare != nil {
-			if err := m.prepare(ctx, in, req); err != nil {
-				return fmt.Errorf("prepare %s: %w", m.Name, err)
-			}
-		}
-		if f, ok := in.overrides[m.Name]; ok {
-			m.values = f
-		}
-		if err := in.cluster.Apply(ctx, Application(m, req)); err != nil {
-			return fmt.Errorf("application %s: %w", m.Name, err)
-		}
+	if external {
+		in.addExternal(m.Name)
 		if m.Name == "cert-manager" && req.Issuer == IssuerSelfSigned {
 			if err := in.applySelfSignedIssuer(ctx); err != nil {
 				return err
 			}
 		}
+		return nil
 	}
-	return in.applyPriorityPolicies(ctx, req)
+	if err := in.prepareNamespace(ctx, m); err != nil {
+		return err
+	}
+	if m.prepare != nil {
+		if err := m.prepare(ctx, in, req); err != nil {
+			return fmt.Errorf("prepare %s: %w", m.Name, err)
+		}
+	}
+	if f, ok := in.overrides[m.Name]; ok {
+		m.values = f
+	}
+	if err := in.cluster.Apply(ctx, Application(m, req)); err != nil {
+		return fmt.Errorf("application %s: %w", m.Name, err)
+	}
+	if m.Name == "cert-manager" && req.Issuer == IssuerSelfSigned {
+		if err := in.applySelfSignedIssuer(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applySelfSignedIssuer attend les CRD de cert-manager puis applique une autorité autosignée : racine

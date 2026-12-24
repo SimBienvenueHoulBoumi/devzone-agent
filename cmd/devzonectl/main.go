@@ -11,9 +11,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
 
@@ -23,8 +27,14 @@ var version = "dev"
 const usage = `usage:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
                            [--version <vX.Y.Z>] [--ca-file <pem>] [--allow-bootstrap] [--wait <duration>]
-  devzonectl agent allow-bootstrap|revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
-  devzonectl version`
+                           [config repository options]
+  devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
+  devzonectl agent revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
+  devzonectl version
+
+config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
+  --config-repo <https://…|ssh://…|git@host:path> [--config-branch <main>] [--config-path <.>]
+  [--config-repo-username <git> --config-repo-token-file <file> | --config-repo-ssh-key <file>]`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -41,6 +51,98 @@ type clusterFactory func(kubeconfig, kubeContext string) (install.Cluster, strin
 
 func newCluster(kubeconfig, kubeContext string) (install.Cluster, string, error) {
 	return install.NewKube(kubeconfig, kubeContext)
+}
+
+// argoInstaller installe Argo CD et enregistre le dépôt de configuration (bootstrap.Installer).
+type argoInstaller interface {
+	InstallArgoCD(ctx context.Context) error
+	ConfigureRepo(ctx context.Context, repo bootstrap.ConfigRepo) error
+}
+
+// openArgo ouvre l'installateur sous le compte devzone-installer (impersonation avec le kubeconfig de
+// l'utilisateur, donc après l'opt-in) ; remplacée dans les tests.
+var openArgo = func(kubeconfig, kubeContext string) (argoInstaller, error) {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfig != "" {
+		rules.ExplicitPath = kubeconfig
+	}
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules,
+		&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	kube, err := bootstrap.NewKube(cfg, install.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	return bootstrap.NewInstaller(kube), nil
+}
+
+// repoFlags : options du dépôt de configuration, communes à install et allow-bootstrap.
+type repoFlags struct {
+	url, branch, path, username, tokenFile, sshKeyFile *string
+}
+
+func addRepoFlags(fs *flag.FlagSet) repoFlags {
+	return repoFlags{
+		url:        fs.String("config-repo", "", ""),
+		branch:     fs.String("config-branch", "", ""),
+		path:       fs.String("config-path", "", ""),
+		username:   fs.String("config-repo-username", "", ""),
+		tokenFile:  fs.String("config-repo-token-file", "", ""),
+		sshKeyFile: fs.String("config-repo-ssh-key", "", ""),
+	}
+}
+
+// repo lit les identifiants sur le poste et valide le dépôt ; nil sans --config-repo.
+// Pourquoi des fichiers : le jeton d'accès n'apparaît ni dans la commande, ni dans l'historique du shell.
+func (f repoFlags) repo() (*bootstrap.ConfigRepo, error) {
+	if *f.url == "" {
+		if *f.branch != "" || *f.path != "" || *f.username != "" || *f.tokenFile != "" || *f.sshKeyFile != "" {
+			return nil, errors.New("config repository options need --config-repo")
+		}
+		return nil, nil
+	}
+	r := bootstrap.ConfigRepo{URL: *f.url, Branch: *f.branch, Path: *f.path, Username: *f.username}
+	if *f.tokenFile != "" {
+		b, err := os.ReadFile(*f.tokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("config repository token: %w", err)
+		}
+		r.Password = strings.TrimSpace(string(b))
+	}
+	if *f.sshKeyFile != "" {
+		b, err := os.ReadFile(*f.sshKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("config repository ssh key: %w", err)
+		}
+		r.SSHKey = string(b)
+	}
+	valid, err := bootstrap.ValidateConfigRepo(r)
+	if err != nil {
+		return nil, err
+	}
+	return &valid, nil
+}
+
+// setupArgo installe Argo CD puis, s'il est donné, enregistre le dépôt de configuration.
+func setupArgo(ctx context.Context, kubeconfig, kubeContext string, repo *bootstrap.ConfigRepo, out io.Writer) error {
+	argo, err := openArgo(kubeconfig, kubeContext)
+	if err != nil {
+		return fmt.Errorf("kubeconfig: %w", err)
+	}
+	if err := argo.InstallArgoCD(ctx); err != nil {
+		return fmt.Errorf("argo cd: %w", err)
+	}
+	fmt.Fprintln(out, "✔ Argo CD installed")
+	if repo == nil {
+		return nil
+	}
+	if err := argo.ConfigureRepo(ctx, *repo); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "✔ config repository %s (branch %s, path %s) followed by Argo CD\n", repo.URL, repo.Branch, repo.Path)
+	return nil
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, open clusterFactory) error {
@@ -71,11 +173,19 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	caFile := fs.String("ca-file", "", "")
 	allow := fs.Bool("allow-bootstrap", false, "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
+	rf := addRepoFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("agent install: unexpected argument\n%s", usage)
+	}
+	repo, err := rf.repo()
+	if err != nil {
+		return err
+	}
+	if repo != nil && !*allow {
+		return errors.New("--config-repo needs --allow-bootstrap: Argo CD is installed under the bootstrap opt-in")
 	}
 	if err := install.ValidatePlatform(*platform); err != nil {
 		return err
@@ -97,10 +207,16 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
-	return install.Run(ctx, install.Options{
+	if err := install.Run(ctx, install.Options{
 		Context: name, Platform: *platform, Version: *agentVersion, Token: tok, CA: ca,
 		AllowBootstrap: *allow, Wait: *wait,
-	}, cluster, out)
+	}, cluster, out); err != nil {
+		return err
+	}
+	if !*allow {
+		return nil
+	}
+	return setupArgo(ctx, *kubeconfig, *kubeCtx, repo, out)
 }
 
 func runOptIn(ctx context.Context, command string, args []string, out io.Writer, open clusterFactory) error {
@@ -108,18 +224,33 @@ func runOptIn(ctx context.Context, command string, args []string, out io.Writer,
 	fs.SetOutput(io.Discard)
 	kubeCtx := fs.String("context", "", "")
 	kubeconfig := fs.String("kubeconfig", "", "")
+	var rf repoFlags
+	if command == "allow-bootstrap" {
+		rf = addRepoFlags(fs)
+	}
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("agent %s: unexpected argument\n%s", command, usage)
 	}
+	var repo *bootstrap.ConfigRepo
+	if command == "allow-bootstrap" {
+		r, err := rf.repo()
+		if err != nil {
+			return err
+		}
+		repo = r
+	}
 	cluster, name, err := open(*kubeconfig, *kubeCtx)
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
 	if command == "allow-bootstrap" {
-		return install.Allow(ctx, name, cluster, out)
+		if err := install.Allow(ctx, name, cluster, out); err != nil {
+			return err
+		}
+		return setupArgo(ctx, *kubeconfig, *kubeCtx, repo, out)
 	}
 	return install.Revoke(ctx, name, cluster, out)
 }
