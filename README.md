@@ -238,6 +238,10 @@ récursivement, synchronisation automatique avec `prune` et `selfHeal`).
   le poste et rangés seulement dans le Secret `argocd/devzone-config-repo` ; ils ne
   passent jamais par la console.
 
+- `--config-repo-creds-prefix <préfixe/>` : réutilise le jeton ou la clé pour tous les
+  dépôts sous ce préfixe (propriétaire ou groupe, par exemple `https://github.com/equipe/`),
+  quand les Applications tirent leurs charts d'autres dépôts privés. Le préfixe doit
+  précéder l'URL du dépôt de configuration ; sans cette option, rien n'est élargi.
 - `--config-app-namespaces <ns,…>` : namespaces dont Argo CD suit aussi les
   Applications, pour un dépôt qui les déclare hors d'`argocd` (par exemple
   `devzone-argocd`). Le réglage `application.namespaces`, le projet `default` et

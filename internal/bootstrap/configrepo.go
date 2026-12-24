@@ -16,6 +16,8 @@ import (
 const (
 	// ConfigRepoSecret : Secret de dépôt lu par Argo CD (label secret-type=repository).
 	ConfigRepoSecret = "devzone-config-repo"
+	// ConfigCredsSecret : modèle d'identifiants (secret-type=repo-creds) pour les dépôts d'un même préfixe.
+	ConfigCredsSecret = "devzone-config-repo-creds"
 	// ConfigApplication : Application racine (app of apps) qui suit le dépôt de configuration.
 	ConfigApplication   = "devzone-config"
 	repoSecretTypeLabel = "argocd.argoproj.io/secret-type"
@@ -46,6 +48,9 @@ type ConfigRepo struct {
 	SSHKey   string
 	// AppNamespaces : namespaces dont Argo CD suit aussi les Applications (dépôt qui les déclare hors d'argocd).
 	AppNamespaces []string
+	// CredsPrefix : préfixe d'URL (propriétaire ou groupe) auquel les mêmes identifiants servent aussi, pour les
+	// charts tirés d'autres dépôts privés. Vide : seuls les identifiants du dépôt de configuration sont posés.
+	CredsPrefix string
 }
 
 var (
@@ -81,6 +86,14 @@ func ValidateConfigRepo(r ConfigRepo) (ConfigRepo, error) {
 	if r.Password != "" && r.Username == "" {
 		r.Username = defaultRepoUsername
 	}
+	if r.CredsPrefix != "" {
+		if r.Password == "" && r.SSHKey == "" {
+			return r, fmt.Errorf("%w: credentials prefix needs a token or an ssh key", ErrInvalidConfigRepo)
+		}
+		if !validCredsPrefix(r.CredsPrefix, r.URL) {
+			return r, fmt.Errorf("%w: credentials prefix must end with / and prefix the repository url", ErrInvalidConfigRepo)
+		}
+	}
 	namespaces, err := validAppNamespaces(r.AppNamespaces)
 	if err != nil {
 		return r, err
@@ -110,6 +123,20 @@ func validAppNamespaces(in []string) ([]string, error) {
 	return out, nil
 }
 
+// validCredsPrefix : préfixe terminé par « / », que l'URL du dépôt prolonge, avec au moins un segment de chemin
+// (ou la partie avant « : » d'une URL utilisateur@hôte:chemin) : jamais un hôte entier.
+func validCredsPrefix(prefix, repoURL string) bool {
+	if !strings.HasSuffix(prefix, "/") || !strings.HasPrefix(repoURL, prefix) || len(prefix) >= len(repoURL) {
+		return false
+	}
+	if scpLikeRe.MatchString(repoURL) {
+		_, owner, ok := strings.Cut(prefix, ":")
+		return ok && strings.Trim(owner, "/") != ""
+	}
+	u, err := url.Parse(prefix)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "ssh") && u.Host != "" && strings.Trim(u.Path, "/") != ""
+}
+
 func validRepoURL(raw string) bool {
 	if scpLikeRe.MatchString(raw) {
 		return true
@@ -130,6 +157,11 @@ func (in *Installer) ConfigureRepo(ctx context.Context, repo ConfigRepo) error {
 	}
 	if err := in.cluster.Apply(ctx, repoSecret(repo)); err != nil {
 		return fmt.Errorf("config repository secret: %w", err)
+	}
+	if repo.CredsPrefix != "" {
+		if err := in.cluster.Apply(ctx, credsSecret(repo)); err != nil {
+			return fmt.Errorf("config repository credentials template: %w", err)
+		}
 	}
 	if err := in.followAppNamespaces(ctx, repo.AppNamespaces); err != nil {
 		return err
@@ -158,6 +190,18 @@ func repoSecret(r ConfigRepo) *unstructured.Unstructured {
 		},
 		"stringData": data,
 	}}
+}
+
+// credsSecret : modèle d'identifiants Argo CD pour tous les dépôts dont l'URL commence par CredsPrefix.
+func credsSecret(r ConfigRepo) *unstructured.Unstructured {
+	s := repoSecret(r)
+	s.SetName(ConfigCredsSecret)
+	s.SetLabels(map[string]string{repoSecretTypeLabel: "repo-creds"})
+	data, _, _ := unstructured.NestedMap(s.Object, "stringData")
+	data["url"] = r.CredsPrefix
+	delete(data, "type")
+	_ = unstructured.SetNestedMap(s.Object, data, "stringData")
+	return s
 }
 
 // configApplication : Application racine, en mode app of apps (répertoire parcouru récursivement).

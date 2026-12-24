@@ -173,3 +173,53 @@ func TestConfigureRepoWithoutAppNamespacesLeavesArgoCDAlone(t *testing.T) {
 		t.Errorf("unexpected changes: %v %v", rec.managers, rec.namespaces)
 	}
 }
+
+func TestCredsPrefixValidation(t *testing.T) {
+	ok := []ConfigRepo{
+		{URL: "https://github.com/team/config.git", Password: "t", CredsPrefix: "https://github.com/team/"},
+		{URL: "git@github.com:team/config.git", SSHKey: "k", CredsPrefix: "git@github.com:team/"},
+	}
+	for _, r := range ok {
+		if _, err := ValidateConfigRepo(r); err != nil {
+			t.Errorf("%+v refused: %v", r.CredsPrefix, err)
+		}
+	}
+	bad := []ConfigRepo{
+		{URL: "https://github.com/team/config.git", CredsPrefix: "https://github.com/team/"},
+		{URL: "https://github.com/team/config.git", Password: "t", CredsPrefix: "https://github.com/"},
+		{URL: "https://github.com/team/config.git", Password: "t", CredsPrefix: "https://github.com/other/"},
+		{URL: "https://github.com/team/config.git", Password: "t", CredsPrefix: "https://github.com/team"},
+		{URL: "git@github.com:team/config.git", SSHKey: "k", CredsPrefix: "git@github.com:"},
+	}
+	for _, r := range bad {
+		if _, err := ValidateConfigRepo(r); !errors.Is(err, ErrInvalidConfigRepo) {
+			t.Errorf("%q accepted: %v", r.CredsPrefix, err)
+		}
+	}
+}
+
+func TestConfigureRepoAppliesTheCredentialsTemplate(t *testing.T) {
+	rec := &recorder{}
+	err := NewInstaller(rec).ConfigureRepo(context.Background(), ConfigRepo{
+		URL: "https://github.com/team/config.git", Password: "t", CredsPrefix: "https://github.com/team/",
+	})
+	if err != nil {
+		t.Fatalf("ConfigureRepo: %v", err)
+	}
+	want := "Secret/" + ConfigRepoSecret + ",Secret/" + ConfigCredsSecret + ",Application/" + ConfigApplication
+	if strings.Join(rec.applied, ",") != want {
+		t.Errorf("applied = %v", rec.applied)
+	}
+	s := credsSecret(ConfigRepo{URL: "https://github.com/team/config.git", Username: "git", Password: "t", CredsPrefix: "https://github.com/team/"})
+	if s.GetLabels()[repoSecretTypeLabel] != "repo-creds" {
+		t.Errorf("labels = %v", s.GetLabels())
+	}
+	data, _, _ := unstructured.NestedStringMap(s.Object, "stringData")
+	if data["url"] != "https://github.com/team/" || data["password"] != "t" || data["type"] != "" {
+		t.Errorf("stringData = %v", data)
+	}
+	// Le Secret du dépôt de configuration n'est pas modifié par la copie.
+	if r, _, _ := unstructured.NestedString(repoSecret(ConfigRepo{URL: "https://h/r.git"}).Object, "stringData", "url"); r != "https://h/r.git" {
+		t.Errorf("repository secret url = %q", r)
+	}
+}
