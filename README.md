@@ -238,6 +238,11 @@ récursivement, synchronisation automatique avec `prune` et `selfHeal`).
   le poste et rangés seulement dans le Secret `argocd/devzone-config-repo` ; ils ne
   passent jamais par la console.
 
+- `--config-app-namespaces <ns,…>` : namespaces dont Argo CD suit aussi les
+  Applications, pour un dépôt qui les déclare hors d'`argocd` (par exemple
+  `devzone-argocd`). Le réglage `application.namespaces`, le projet `default` et
+  les droits du serveur Argo CD sont posés, puis le contrôleur et le serveur redémarrent.
+
 Pour un agent déjà installé : `devzonectl agent allow-bootstrap --config-repo …`.
 
 Chaque étape est affichée : contexte, jeton rangé, manifeste appliqué, agent
