@@ -21,10 +21,14 @@ type Module struct {
 	Namespace   string
 	MemoryBytes int64
 	Values      map[string]any
+	// Path : dossier kustomize du dépôt git RepoURL (Version = tag) quand le module n'a pas de chart.
+	Path string
 	// Requires : modules à demander dans la même instruction (installés avant, dans l'ordre du catalogue).
 	Requires []string
 	// NeedsDomain : le module publie une adresse sous le domaine signé (domain=…).
 	NeedsDomain bool
+	// kustomize calcule les réglages kustomize d'un module publié par Path (images, correctifs).
+	kustomize func(req Request) map[string]any
 	// values calcule les valeurs dépendant de la demande (domaine, émetteur) ; fusionnées avec Values.
 	values func(req Request) map[string]any
 	// prepare applique ce que le chart attend déjà présent (namespace, secrets générés, base) ; avant l'Application.
@@ -102,6 +106,14 @@ var catalog = []Module{
 		Version: "96.9.5", Namespace: "monitoring", MemoryBytes: 2048 * mi,
 		Requires: []string{"traefik"}, NeedsDomain: true,
 		values: monitoringValues, prepare: monitoringPrepare,
+	},
+	// Opérateur d'organisations : manifestes kustomize du dépôt public, image publiée sur ghcr au même tag ;
+	// compte Zitadel en lecture seule et son jeton créés dans le cluster (operator.go).
+	{
+		Name: "devzone-org-operator", RepoURL: operatorRepo, Path: "config/default", Version: operatorVersion,
+		Namespace: operatorNamespace, MemoryBytes: 256 * mi,
+		Requires: []string{"zitadel"}, NeedsDomain: true,
+		kustomize: operatorKustomize, prepare: operatorPrepare,
 	},
 }
 

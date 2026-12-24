@@ -69,6 +69,8 @@ type Cluster interface {
 type Installer struct {
 	cluster Cluster
 	sleep   func(time.Duration)
+	// zitadel : appels à l'API de Zitadel dans le cluster (module devzone-org-operator) ; remplacé dans les tests.
+	zitadel zitadelAPI
 
 	mu      sync.Mutex
 	phase   string
@@ -78,7 +80,7 @@ type Installer struct {
 
 // NewInstaller retourne un Installer qui agit sur cluster.
 func NewInstaller(cluster Cluster) *Installer {
-	return &Installer{cluster: cluster, sleep: time.Sleep}
+	return &Installer{cluster: cluster, sleep: time.Sleep, zitadel: newZitadelHTTP()}
 }
 
 // Start lance l'installation en arrière-plan ; ErrBusy si une installation est en cours.
@@ -231,6 +233,13 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 		"repoURL":        m.RepoURL,
 		"chart":          m.Chart,
 		"targetRevision": m.Version,
+	}
+	// Module publié en manifestes kustomize dans un dépôt git (pas de chart) : chemin et réglages kustomize.
+	if m.Path != "" {
+		source = map[string]any{"repoURL": m.RepoURL, "path": m.Path, "targetRevision": m.Version}
+		if m.kustomize != nil {
+			source["kustomize"] = m.kustomize(req)
+		}
 	}
 	values := map[string]any{}
 	for k, v := range m.Values {

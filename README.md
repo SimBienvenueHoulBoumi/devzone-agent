@@ -75,18 +75,21 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
   GitOps, synchronisation automatique.
 - **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
-  cloudnative-pg, kyverno, harbor, zitadel, nexus, monitoring ; charts aux versions
+  cloudnative-pg, kyverno, harbor, zitadel, nexus, monitoring, devzone-org-operator ; charts aux versions
   éprouvées par la plateforme (Nexus CE : chart communautaire `stevehipwell/nexus3`, le
   chart officiel imposant la licence Pro ; monitoring : `kube-prometheus-stack` de la
   communauté Prometheus, sans Alertmanager ni composants du plan de contrôle injoignables
-  sur un cluster de développement). Une instruction ne choisit que parmi ces noms :
+  sur un cluster de développement ; devzone-org-operator : manifestes kustomize
+  `config/default` du dépôt public au tag épinglé, image `ghcr.io/…/devzone-org-operator/operator`
+  du même tag, sans chart). Une instruction ne choisit que parmi ces noms :
   ni dépôt, ni chart, ni valeur ne viennent de la plateforme.
 - **Domaine et émetteur** : `modules=…;domain=devzone.example.org;issuer=selfsigned`
   (les deux clés sont facultatives, une seule ligne signée). Zitadel, Nexus et
   monitoring exigent un domaine (`zitadel.<domaine>`, `nexus.<domaine>`, Grafana sous
   `grafana.<domaine>`) ; `issuer=selfsigned`
   crée le ClusterIssuer `devzone-selfsigned` et active le TLS des ingress (exige
-  cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus, monitoring ← traefik.
+  cert-manager). Dépendances : zitadel ← traefik, cloudnative-pg ; nexus, monitoring ← traefik ;
+  devzone-org-operator ← zitadel (son hôte sert d'en-tête Host vers l'API interne).
   Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
   donnent `invalid_modules`. Les modules s'installent dans l'ordre du catalogue.
 - **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
@@ -94,7 +97,10 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   Secrets créés seulement s'ils manquent (jamais réécrits). Ils ne quittent pas le
   cluster : ni journal, ni battement, ni réponse. Le propriétaire lit les accès avec
   `kubectl -n zitadel get secret zitadel-admin`, `kubectl -n nexus get secret nexus-root`
-  et `kubectl -n monitoring get secret grafana-admin`.
+  et `kubectl -n monitoring get secret grafana-admin`. Pour l'opérateur d'organisations,
+  l'agent attend le jeton `iam-admin-pat` écrit par le chart Zitadel (12 min au plus),
+  crée une fois le compte machine `devzone-org-operator` (rôle d'instance en lecture seule,
+  IAM_OWNER_VIEWER) et range son jeton dans `devzone-system/devzone-org-operator-zitadel`.
 - **Suivi** : chaque battement porte `base` : opt-in (`allowed`, vérifié par
   SelfSubjectAccessReview, au plus une fois par minute), phase (`installing`,
   `applying`, `done`, `failed` et son erreur) et état de chaque module (`sync`,

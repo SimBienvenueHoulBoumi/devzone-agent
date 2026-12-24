@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -221,5 +222,109 @@ func TestMonitoringValuesPublishGrafanaWithTheGeneratedAdmin(t *testing.T) {
 	}
 	if tls, _, _ := unstructured.NestedSlice(app.Object, values("grafana", "ingress", "tls")...); len(tls) != 1 {
 		t.Errorf("grafana tls with the self-signed issuer = %v", tls)
+	}
+}
+
+// fakeZitadel : API Zitadel simulée qui retient les chemins appelés.
+type fakeZitadel struct {
+	calls    []string
+	notReady int
+	existing bool
+}
+
+func (f *fakeZitadel) api(_ context.Context, host, token, method, path string, _, out any) (int, error) {
+	f.calls = append(f.calls, method+" "+path+" "+host+" "+token)
+	if f.notReady > 0 {
+		f.notReady--
+		return 0, errors.New("connection refused")
+	}
+	set := func(v string) {
+		_ = json.Unmarshal([]byte(v), out)
+	}
+	switch path {
+	case "/management/v1/users/_search":
+		if f.existing {
+			set(`{"result":[{"id":"u7"}]}`)
+		} else {
+			set(`{}`)
+		}
+	case "/management/v1/users/machine":
+		set(`{"userId":"u9"}`)
+	case "/admin/v1/members":
+		if f.existing {
+			return 409, nil
+		}
+	case "/management/v1/users/u9/pats", "/management/v1/users/u7/pats":
+		set(`{"token":"operator-pat"}`)
+	}
+	return 200, nil
+}
+
+func TestOperatorPrepareCreatesTheReadOnlyAccountOnce(t *testing.T) {
+	rec := &recorder{secrets: map[string]map[string]string{"zitadel/iam-admin-pat": {"pat": "admin-pat"}}}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	fake := &fakeZitadel{notReady: 2}
+	in.zitadel = fake.api
+	req, err := ParseRequest("modules=traefik,cloudnative-pg,zitadel,devzone-org-operator;domain=example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := operatorPrepare(context.Background(), in, req); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.secrets["devzone-system/devzone-org-operator-zitadel"]["pat"]; got != "operator-pat" {
+		t.Errorf("operator secret = %q", got)
+	}
+	want := []string{
+		"POST /management/v1/users/_search zitadel.example.org admin-pat",
+		"POST /management/v1/users/machine zitadel.example.org admin-pat",
+		"POST /admin/v1/members zitadel.example.org admin-pat",
+		"POST /management/v1/users/u9/pats zitadel.example.org admin-pat",
+	}
+	if got := fake.calls[2:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("calls = %v", got)
+	}
+
+	// Second passage : le Secret existe, aucun nouvel appel ni nouveau jeton.
+	before := len(fake.calls)
+	if err := operatorPrepare(context.Background(), in, req); err != nil || len(fake.calls) != before {
+		t.Errorf("second run: err=%v calls=%v", err, fake.calls[before:])
+	}
+	if _, err := ParseRequest("modules=traefik,devzone-org-operator;domain=example.org"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("operator without zitadel: %v", err)
+	}
+}
+
+func TestOperatorPrepareReusesAnExistingAccount(t *testing.T) {
+	rec := &recorder{secrets: map[string]map[string]string{"zitadel/iam-admin-pat": {"pat": "admin-pat"}}}
+	in := NewInstaller(rec)
+	fake := &fakeZitadel{existing: true}
+	in.zitadel = fake.api
+	if err := operatorPrepare(context.Background(), in, Request{Domain: "example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fake.calls {
+		if strings.Contains(c, "/users/machine") {
+			t.Errorf("account created again: %v", fake.calls)
+		}
+	}
+}
+
+func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
+	m, _ := lookup("devzone-org-operator")
+	app := Application(m, Request{Domain: "example.org"})
+	source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
+	if source["path"] != "config/default" || source["targetRevision"] != operatorVersion || source["chart"] != nil {
+		t.Errorf("source = %v", source)
+	}
+	images, _, _ := unstructured.NestedStringSlice(app.Object, "spec", "source", "kustomize", "images")
+	if len(images) != 1 || images[0] != "devzone-org-operator="+operatorImage+":"+operatorVersion {
+		t.Errorf("images = %v", images)
+	}
+	patches, _, _ := unstructured.NestedSlice(app.Object, "spec", "source", "kustomize", "patches")
+	patch := patches[0].(map[string]any)["patch"].(string)
+	if !strings.Contains(patch, "--zitadel-host=zitadel.example.org") || !strings.Contains(patch, zitadelInternalURL) {
+		t.Errorf("patch = %s", patch)
 	}
 }
