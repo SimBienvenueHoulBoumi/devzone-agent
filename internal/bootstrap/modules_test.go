@@ -328,3 +328,73 @@ func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
 		t.Errorf("patch = %s", patch)
 	}
 }
+
+func TestRunPreparesGitlabWithItsDatabaseAndRootAccount(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	req, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab;domain=example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	root := rec.secrets["gitlab/gitlab-root"]
+	if root["username"] != "root" || len(root["password"]) < 24 {
+		t.Errorf("root account = %v", root)
+	}
+	config := rec.secrets["gitlab/gitlab-omnibus"]["config"]
+	for _, want := range []string{
+		"external_url 'https://gitlab.example.org'",
+		"gitlab_rails['db_host'] = 'gitlab-db-rw.gitlab.svc.cluster.local'",
+		"gitlab_rails['db_password'] = '" + rec.secrets["gitlab/gitlab-db-app"]["password"] + "'",
+		"postgresql['enable'] = false",
+		"registry['enable'] = false",
+	} {
+		if !strings.Contains(config, want) {
+			t.Errorf("gitlab.rb lacks %q:\n%s", want, config)
+		}
+	}
+	db, app := -1, -1
+	for i, a := range rec.applied {
+		switch a {
+		case "Cluster/gitlab-db":
+			db = i
+		case "Application/devzone-gitlab":
+			app = i
+		}
+	}
+	if db == -1 || app == -1 || db > app {
+		t.Errorf("database not applied before the Application: %v", rec.applied)
+	}
+	if _, err := ParseRequest("modules=traefik,gitlab;domain=example.org"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("gitlab without cloudnative-pg: %v", err)
+	}
+	if _, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab"); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("gitlab without a domain: %v", err)
+	}
+}
+
+func TestGitlabValuesServeOmnibusUnderItsHost(t *testing.T) {
+	m, _ := lookup("gitlab")
+	app := Application(m, Request{Domain: "example.org", Issuer: IssuerSelfSigned})
+	source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
+	if source["chart"] != "app-template" || source["repoURL"] != "https://bjw-s-labs.github.io/helm-charts" {
+		t.Errorf("source = %v", source)
+	}
+	values, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject")
+	image, _, _ := unstructured.NestedMap(values, "controllers", "gitlab", "containers", "gitlab", "image")
+	if image["repository"] != gitlabImage || image["tag"] != gitlabImageTag {
+		t.Errorf("image = %v", image)
+	}
+	hosts, _, _ := unstructured.NestedSlice(values, "ingress", "gitlab", "hosts")
+	tls, _, _ := unstructured.NestedSlice(values, "ingress", "gitlab", "tls")
+	if len(hosts) != 1 || hosts[0].(map[string]any)["host"] != "gitlab.example.org" || len(tls) != 1 {
+		t.Errorf("ingress hosts=%v tls=%v", hosts, tls)
+	}
+	env, _, _ := unstructured.NestedMap(values, "controllers", "gitlab", "containers", "gitlab", "env")
+	if _, ok := env["GITLAB_ROOT_PASSWORD"]; !ok {
+		t.Errorf("env = %v", env)
+	}
+}
