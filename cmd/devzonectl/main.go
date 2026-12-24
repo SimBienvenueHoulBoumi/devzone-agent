@@ -35,7 +35,8 @@ const usage = `usage:
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
   --config-repo <https://…|ssh://…|git@host:path> [--config-branch <main>] [--config-path <.>]
   [--config-repo-username <git> --config-repo-token-file <file> | --config-repo-ssh-key <file>]
-  [--config-app-namespaces <ns,…>]   namespaces whose Applications Argo CD also follows`
+  [--config-app-namespaces <ns,…>]   namespaces whose Applications Argo CD also follows
+  [--config-repo-creds-prefix <url/>] reuse the credentials for every repository under this prefix (owner, group)`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -81,7 +82,7 @@ var openArgo = func(kubeconfig, kubeContext string) (argoInstaller, error) {
 
 // repoFlags : options du dépôt de configuration, communes à install et allow-bootstrap.
 type repoFlags struct {
-	url, branch, path, username, tokenFile, sshKeyFile, appNamespaces *string
+	url, branch, path, username, tokenFile, sshKeyFile, appNamespaces, credsPrefix *string
 }
 
 func addRepoFlags(fs *flag.FlagSet) repoFlags {
@@ -94,6 +95,8 @@ func addRepoFlags(fs *flag.FlagSet) repoFlags {
 		sshKeyFile: fs.String("config-repo-ssh-key", "", ""),
 		// Namespaces dont Argo CD suit aussi les Applications, séparés par des virgules.
 		appNamespaces: fs.String("config-app-namespaces", "", ""),
+		// Préfixe d'URL (propriétaire) auquel les mêmes identifiants servent aussi.
+		credsPrefix: fs.String("config-repo-creds-prefix", "", ""),
 	}
 }
 
@@ -102,12 +105,14 @@ func addRepoFlags(fs *flag.FlagSet) repoFlags {
 func (f repoFlags) repo() (*bootstrap.ConfigRepo, error) {
 	if *f.url == "" {
 		if *f.branch != "" || *f.path != "" || *f.username != "" || *f.tokenFile != "" || *f.sshKeyFile != "" ||
-			*f.appNamespaces != "" {
+			*f.appNamespaces != "" || *f.credsPrefix != "" {
 			return nil, errors.New("config repository options need --config-repo")
 		}
 		return nil, nil
 	}
-	r := bootstrap.ConfigRepo{URL: *f.url, Branch: *f.branch, Path: *f.path, Username: *f.username}
+	r := bootstrap.ConfigRepo{
+		URL: *f.url, Branch: *f.branch, Path: *f.path, Username: *f.username, CredsPrefix: *f.credsPrefix,
+	}
 	if *f.appNamespaces != "" {
 		r.AppNamespaces = strings.Split(*f.appNamespaces, ",")
 	}
