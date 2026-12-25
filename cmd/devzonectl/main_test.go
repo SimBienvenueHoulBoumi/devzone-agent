@@ -207,6 +207,8 @@ type fakeConsole struct {
 	steps    []string
 	req      bootstrap.Request
 	external []string
+	// zitadelService : Service de Zitadel reçu par openConsole.
+	zitadelService string
 }
 
 func (f *fakeConsole) Apply(_ context.Context, o *unstructured.Unstructured) error {
@@ -244,7 +246,7 @@ func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]s
 func withConsole(t *testing.T, f *fakeConsole) {
 	t.Helper()
 	prev := openConsole
-	openConsole = func(string, string) (consoleTarget, error) { return f, nil }
+	openConsole = func(_, _, service string) (consoleTarget, error) { f.zitadelService = service; return f, nil }
 	t.Cleanup(func() { openConsole = prev })
 }
 
@@ -328,5 +330,23 @@ func TestConsoleInstallDeploysTheGivenImages(t *testing.T) {
 	withConsole(t, f2)
 	if err := run(context.Background(), bad, nil, io.Discard, nil); err == nil || len(f2.steps) != 0 {
 		t.Errorf("invalid image accepted or cluster touched: %v %v", err, f2.steps)
+	}
+}
+
+func TestConsoleInstallReachesTheAdoptedZitadelService(t *testing.T) {
+	f := &fakeConsole{}
+	withConsole(t, f)
+	if err := run(context.Background(), []string{"console", "install", "--domain", "acme.example"}, nil, io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.zitadelService != "devzone-zitadel" {
+		t.Errorf("default zitadel service = %q", f.zitadelService)
+	}
+	args := []string{"console", "install", "--domain", "acme.example", "--zitadel-service", "zitadel"}
+	if err := run(context.Background(), args, nil, io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.zitadelService != "zitadel" {
+		t.Errorf("adopted zitadel service = %q", f.zitadelService)
 	}
 }
