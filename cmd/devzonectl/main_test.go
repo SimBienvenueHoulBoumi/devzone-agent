@@ -310,3 +310,23 @@ func TestConsoleInstallAdoptsTheExistingIssuerAndSSO(t *testing.T) {
 		t.Errorf("adopted installation keeps its own accounts: %q", out.String())
 	}
 }
+
+func TestConsoleInstallDeploysTheGivenImages(t *testing.T) {
+	f := &fakeConsole{}
+	withConsole(t, f)
+	var out strings.Builder
+	args := []string{"console", "install", "--domain", "acme.example",
+		"--sentinel-image", "registry.local/devzone-sentinel:v9.9.9", "--web-image", "registry.local/devzone-sentinel-web:v9.9.9"}
+	if err := run(context.Background(), args, nil, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "registry.local/devzone-sentinel:v9.9.9") || !strings.Contains(out.String(), "registry.local/devzone-sentinel-web:v9.9.9") {
+		t.Errorf("output = %q", out.String())
+	}
+	bad := []string{"console", "install", "--domain", "acme.example", "--web-image", "evil image"}
+	f2 := &fakeConsole{}
+	withConsole(t, f2)
+	if err := run(context.Background(), bad, nil, io.Discard, nil); err == nil || len(f2.steps) != 0 {
+		t.Errorf("invalid image accepted or cluster touched: %v %v", err, f2.steps)
+	}
+}
