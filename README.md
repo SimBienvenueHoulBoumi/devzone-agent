@@ -135,7 +135,9 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
    copie les rôles dans le claim `groups`, application OIDC d'oauth2-proxy (identifiants gardés une fois dans le
    Secret `sso/oauth2-proxy`), rôles donnés au premier administrateur ; puis les middlewares Traefik `sso-<rôle>`.
    devzonectl joint l'API de Zitadel par une redirection de port, ouverte à la demande ;
-3. attend que ces modules soient sains ;
+3. attend que ces modules soient sains, puis prépare le compte machine Zitadel `devzone-sentinel` de la page
+   Membres (rôles d'organisation ORG_USER_MANAGER et ORG_OWNER_VIEWER) ; son jeton et l'identifiant du projet
+   sont rangés une seule fois dans `devzone-sentinel/sentinel-zitadel` ;
 4. déploie la sentinelle et son interface dans le namespace `devzone-sentinel` depuis les images publiées sur
    ghcr.io, aux versions épinglées dans `internal/bootstrap/versions.yaml` (section `console`) ;
 5. expose la console sur `https://<domaine>` derrière le SSO (rôle `portail`) ; `/healthz`, le point d'entrée des
