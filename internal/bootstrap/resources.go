@@ -133,7 +133,7 @@ func (in *Installer) applyPriorityPolicies(ctx context.Context, req Request) err
 		policies = append(policies, priorityPolicy(PriorityServices, priorityServicesValue, services))
 	}
 	for _, o := range policies {
-		if err := in.cluster.Apply(ctx, o); err != nil {
+		if err := in.applyCR(ctx, o); err != nil {
 			return fmt.Errorf("priority policy %s: %w", o.GetName(), err)
 		}
 	}

@@ -260,7 +260,7 @@ func (in *Installer) applySelfSignedIssuer(ctx context.Context) error {
 		issuer(SelfSignedIssuer, map[string]any{"ca": map[string]any{"secretName": selfSignedCA}}),
 	}
 	for _, o := range objs {
-		if err := in.cluster.Apply(ctx, o); err != nil {
+		if err := in.applyCR(ctx, o); err != nil {
 			return fmt.Errorf("cluster issuer %s %s: %w", o.GetKind(), o.GetName(), err)
 		}
 	}
