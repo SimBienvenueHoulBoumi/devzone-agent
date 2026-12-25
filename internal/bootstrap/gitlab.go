@@ -83,7 +83,7 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 	if err := in.waitCRDs(ctx, []string{cnpgClusterCRD}, dependencyWait); err != nil {
 		return err
 	}
-	return in.cluster.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
+	return in.applyCR(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "postgresql.cnpg.io/v1",
 		"kind":       "Cluster",
 		"metadata":   map[string]any{"name": "gitlab-db", "namespace": ns},

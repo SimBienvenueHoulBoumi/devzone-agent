@@ -160,7 +160,7 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 		return err
 	}
 	for _, mw := range ssoMiddlewares() {
-		if err := in.cluster.Apply(ctx, mw); err != nil {
+		if err := in.applyCR(ctx, mw); err != nil {
 			return fmt.Errorf("middleware %s: %w", mw.GetName(), err)
 		}
 	}

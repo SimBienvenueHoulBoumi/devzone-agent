@@ -358,3 +358,43 @@ func TestKubeHelmReleasePresentMatchesDeployedHelmSecretsOnly(t *testing.T) {
 		}
 	}
 }
+
+// webhookCluster refuse les premières applications comme un webhook d'admission qui démarre encore.
+type webhookCluster struct {
+	*recorder
+	refusals int
+	err      error
+}
+
+func (w *webhookCluster) Apply(ctx context.Context, obj *unstructured.Unstructured) error {
+	if w.refusals > 0 {
+		w.refusals--
+		return w.err
+	}
+	return w.recorder.Apply(ctx, obj)
+}
+
+func TestApplyCRWaitsForTheAdmissionWebhook(t *testing.T) {
+	w := &webhookCluster{recorder: &recorder{}, refusals: 2,
+		err: errors.New(`Internal error occurred: failed calling webhook "mcluster.cnpg.io": connect: connection refused`)}
+	in := NewInstaller(w)
+	slept := 0
+	in.sleep = func(time.Duration) { slept++ }
+	obj := &unstructured.Unstructured{Object: map[string]any{"kind": "Cluster", "metadata": map[string]any{"name": "zitadel-db"}}}
+	if err := in.applyCR(context.Background(), obj); err != nil {
+		t.Fatalf("applyCR: %v", err)
+	}
+	if slept != 2 || len(w.applied) != 1 {
+		t.Errorf("slept %d applied %v", slept, w.applied)
+	}
+}
+
+func TestApplyCRReturnsOtherErrorsAtOnce(t *testing.T) {
+	w := &webhookCluster{recorder: &recorder{}, refusals: 5, err: errors.New("admission webhook denied the request: invalid spec")}
+	in := NewInstaller(w)
+	in.sleep = func(time.Duration) { t.Error("retried a refusal that is not a pending webhook") }
+	obj := &unstructured.Unstructured{Object: map[string]any{"kind": "Cluster", "metadata": map[string]any{"name": "zitadel-db"}}}
+	if err := in.applyCR(context.Background(), obj); err == nil {
+		t.Error("error swallowed")
+	}
+}
