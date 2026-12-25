@@ -150,7 +150,8 @@ Adoption d'une installation existante (cluster déjà équipé de son autorité 
 développement installé par infra-ansible) : `--cluster-issuer <nom>` utilise ce ClusterIssuer pour les certificats au
 lieu de créer l'autorité autosignée ; `--sso-namespace <ns>` réutilise les middlewares `sso-<rôle>` déjà présents dans
 `<ns>` et n'installe pas le module `sso`. Les modules déjà installés par Helm sont laissés tels quels, et un
-administrateur Zitadel qui ne s'appelle pas `admin` garde ses propres rôles.
+administrateur Zitadel qui ne s'appelle pas `admin` garde ses propres rôles. `--sentinel-image` et `--web-image`
+déploient d'autres images que celles épinglées (versions choisies par infra-ansible, registre local).
 
 En fin d'installation, la commande indique l'adresse, le compte du premier administrateur et la commande qui lit
 son mot de passe dans le cluster (il n'est jamais affiché). Le paquet hors ligne arrive dans une étape suivante.
