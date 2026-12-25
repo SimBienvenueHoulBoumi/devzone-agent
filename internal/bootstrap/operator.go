@@ -22,7 +22,7 @@ const (
 	// operatorUser : compte machine Zitadel de l'opérateur, rôle d'instance en lecture seule.
 	operatorUser = "devzone-org-operator"
 	// zitadelInternalURL : service du chart Zitadel ; l'en-tête Host porte le domaine externe.
-	zitadelInternalURL = "http://zitadel.zitadel.svc.cluster.local:8080"
+	zitadelInternalURL = "http://" + ZitadelService + ".zitadel.svc.cluster.local:8080"
 	// zitadelAdminSecret : jeton du compte machine iam-admin, écrit par le chart Zitadel à sa première installation.
 	zitadelAdminSecret = "iam-admin-pat"
 	// operatorWait : premier démarrage de Zitadel (base, migration, compte iam-admin) ; reste sous runTimeout.

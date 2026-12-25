@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -276,5 +277,25 @@ func TestAdoptionUsesTheExistingIssuerAndSSO(t *testing.T) {
 	}
 	if got := ui.GetAnnotations()["cert-manager.io/cluster-issuer"]; got != "devzone-local-ca" {
 		t.Errorf("issuer = %q", got)
+	}
+}
+
+func TestConsoleReachesZitadelByItsService(t *testing.T) {
+	o := Defaults("acme.example")
+	objs, err := Objects(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fmt.Sprint(find(t, objs, "Deployment", "sentinel").Object), "http://devzone-zitadel.zitadel.svc.cluster.local:8080") {
+		t.Error("ZITADEL_URL does not target the Service of the devzone release")
+	}
+	o.ZitadelService = "zitadel"
+	objs, _ = Objects(o)
+	if !strings.Contains(fmt.Sprint(find(t, objs, "Deployment", "sentinel").Object), "http://zitadel.zitadel.svc.cluster.local:8080") {
+		t.Error("ZITADEL_URL ignores the adopted Service")
+	}
+	o.ZitadelService = "evil.svc"
+	if _, err := Objects(o); err == nil {
+		t.Error("invalid service accepted")
 	}
 }
