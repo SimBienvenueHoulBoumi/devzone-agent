@@ -278,6 +278,8 @@ type consoleTarget interface {
 	console.ModuleLister
 	// InstallBase installe Argo CD et les modules du socle ; renvoie ceux laissés tels quels (déjà installés).
 	InstallBase(ctx context.Context, req bootstrap.Request) (external []string, err error)
+	// EnsureMembers prépare le compte Zitadel de la page Membres et son Secret dans le namespace de la console.
+	EnsureMembers(ctx context.Context, domain, namespace string) error
 	// Close libère l'accès ouvert vers Zitadel pendant l'installation.
 	Close()
 }
@@ -289,6 +291,10 @@ type ownerTarget struct {
 }
 
 func (t ownerTarget) Close() { t.installer.Close() }
+
+func (t ownerTarget) EnsureMembers(ctx context.Context, domain, namespace string) error {
+	return t.installer.EnsureConsoleMembers(ctx, domain, namespace)
+}
 
 func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]string, error) {
 	if err := t.installer.Run(ctx, req); err != nil {
@@ -364,6 +370,9 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		return err
 	}
 	fmt.Fprintln(out, "✔ base modules healthy")
+	if err := target.EnsureMembers(ctx, opts.Domain, opts.Namespace); err != nil {
+		return fmt.Errorf("members account: %w", err)
+	}
 	if err := console.Install(ctx, target, opts, *wait); err != nil {
 		return fmt.Errorf("console: %w", err)
 	}

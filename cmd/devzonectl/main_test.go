@@ -230,6 +230,11 @@ func (f *fakeConsole) Modules(context.Context) ([]bootstrap.ModuleStatus, error)
 }
 func (f *fakeConsole) Close() { f.steps = append(f.steps, "close") }
 
+func (f *fakeConsole) EnsureMembers(_ context.Context, domain, namespace string) error {
+	f.steps = append(f.steps, "members "+domain+" "+namespace)
+	return nil
+}
+
 func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]string, error) {
 	f.steps = append(f.steps, "base")
 	f.req = req
@@ -250,8 +255,8 @@ func TestConsoleInstallInstallsTheBaseThenTheConsole(t *testing.T) {
 	if err := run(context.Background(), []string{"console", "install", "--domain", "acme.example"}, nil, &out, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.steps) < 3 || f.steps[0] != "base" || f.steps[1] != "modules" || f.steps[2] != "apply Namespace" {
-		t.Fatalf("steps = %v, want base, health check, then the console", f.steps)
+	if len(f.steps) < 4 || f.steps[0] != "base" || f.steps[1] != "modules" || f.steps[2] != "members acme.example devzone-sentinel" || f.steps[3] != "apply Namespace" {
+		t.Fatalf("steps = %v, want base, health check, members account, then the console", f.steps)
 	}
 	if f.req.Domain != "acme.example" || len(f.req.Modules) != len(console.BaseModules) {
 		t.Errorf("base request = %+v", f.req)

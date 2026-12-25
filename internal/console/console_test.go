@@ -63,6 +63,9 @@ func TestObjectsRenderTheConsoleFromThePinnedImages(t *testing.T) {
 	if got := env(s, "PLATFORM_URL"); got != "https://acme.example" {
 		t.Errorf("PLATFORM_URL = %q", got)
 	}
+	if got := env(s, "ZITADEL_HOST"); got != "zitadel.acme.example" {
+		t.Errorf("ZITADEL_HOST = %q", got)
+	}
 	w := container(t, find(t, objs, "Deployment", "sentinel-web"))
 	if want := "ghcr.io/simbienvenuehoulboumi/devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"); w["image"] != want {
 		t.Errorf("web image = %v, want %s", w["image"], want)
