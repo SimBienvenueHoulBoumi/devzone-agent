@@ -289,3 +289,24 @@ func TestConsoleInstallRefusesBadInputBeforeTouchingTheCluster(t *testing.T) {
 		})
 	}
 }
+
+func TestConsoleInstallAdoptsTheExistingIssuerAndSSO(t *testing.T) {
+	f := &fakeConsole{}
+	withConsole(t, f)
+	var out strings.Builder
+	args := []string{"console", "install", "--domain", "devzone.internal", "--cluster-issuer", "devzone-local-ca", "--sso-namespace", "traefik"}
+	if err := run(context.Background(), args, nil, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.req.Modules {
+		if m.Name == "sso" {
+			t.Error("sso installed while adopting")
+		}
+	}
+	if f.req.ClusterIssuer != "devzone-local-ca" {
+		t.Errorf("cluster issuer = %q", f.req.ClusterIssuer)
+	}
+	if strings.Contains(out.String(), "admin@") {
+		t.Errorf("adopted installation keeps its own accounts: %q", out.String())
+	}
+}

@@ -147,9 +147,10 @@ func zitadelValues(req Request) map[string]any {
 // ingressTLS : annotation de l'émetteur et bloc TLS quand la demande en choisit un ; vides sinon
 // (Traefik sert alors son certificat par défaut).
 func ingressTLS(req Request, host, secret string) (map[string]any, []any) {
-	if req.Issuer == "" {
+	issuer := req.TLSIssuer()
+	if issuer == "" {
 		return map[string]any{}, []any{}
 	}
-	return map[string]any{"cert-manager.io/cluster-issuer": SelfSignedIssuer},
+	return map[string]any{"cert-manager.io/cluster-issuer": issuer},
 		[]any{map[string]any{"hosts": []any{host}, "secretName": secret}}
 }

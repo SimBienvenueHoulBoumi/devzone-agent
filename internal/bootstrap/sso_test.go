@@ -233,3 +233,38 @@ func TestSSOValuesTrustZitadelThroughTraefikAndTheSharedCA(t *testing.T) {
 		t.Errorf("ingress tls = %v: the mounted CA comes from this certificate", tls)
 	}
 }
+
+func TestSSOPrepareLeavesAnAdoptedZitadelAdminAlone(t *testing.T) {
+	rec := ssoRecorder()
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	z := &noAdminZitadel{ssoZitadel: ssoZitadel{project: true}}
+	in.zitadel = z.api
+	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if c := z.called("POST /management/v1/users/grants/_search"); len(c) != 0 {
+		t.Errorf("grants read for a missing admin: %v", c)
+	}
+}
+
+// noAdminZitadel : Zitadel installed outside devzone, without an account named admin.
+type noAdminZitadel struct{ ssoZitadel }
+
+func (z *noAdminZitadel) api(ctx context.Context, host, token, method, path string, in, out any) (int, error) {
+	if path == "/management/v1/users/_search" {
+		z.calls = append(z.calls, method+" "+path)
+		return 200, nil
+	}
+	return z.ssoZitadel.api(ctx, host, token, method, path, in, out)
+}
+
+func TestIngressTLSPrefersTheAdoptedClusterIssuer(t *testing.T) {
+	ann, tls := ingressTLS(Request{Domain: "example.org", ClusterIssuer: "devzone-local-ca"}, "nexus.example.org", "nexus-tls")
+	if ann["cert-manager.io/cluster-issuer"] != "devzone-local-ca" || len(tls) != 1 {
+		t.Errorf("annotations %v tls %v", ann, tls)
+	}
+	if ann, tls := ingressTLS(Request{Domain: "example.org"}, "nexus.example.org", "nexus-tls"); len(ann) != 0 || len(tls) != 0 {
+		t.Errorf("no issuer: annotations %v tls %v", ann, tls)
+	}
+}
