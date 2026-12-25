@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
+	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -74,4 +76,34 @@ func (in *Installer) ensureSecret(ctx context.Context, spec secretSpec) (map[str
 // fixed renvoie un générateur de contenu sans aléa calculé à partir de valeurs déjà connues.
 func fixed(data map[string]string) func() (map[string]string, error) {
 	return func() (map[string]string, error) { return data, nil }
+}
+
+// webhookPending : erreurs d'un webhook d'admission pas encore joignable (son pod démarre juste après sa CRD).
+var webhookPending = []string{"failed calling webhook", "connection refused", "no endpoints available", "service unavailable"}
+
+// applyCR applique une ressource personnalisée ; tant que le webhook d'admission de son contrôleur ne répond pas
+// encore, elle réessaie toutes les 5 s, dans la limite de dependencyWait. Toute autre erreur revient aussitôt.
+// Pourquoi : la CRD est établie avant que le pod du webhook soit prêt, sur un cluster neuf.
+func (in *Installer) applyCR(ctx context.Context, obj *unstructured.Unstructured) error {
+	deadline := time.Now().Add(dependencyWait)
+	for {
+		err := in.cluster.Apply(ctx, obj)
+		if err == nil || !isWebhookPending(err) || time.Now().After(deadline) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		in.sleep(5 * time.Second)
+	}
+}
+
+func isWebhookPending(err error) bool {
+	msg := strings.ToLower(err.Error())
+	for _, s := range webhookPending {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }
