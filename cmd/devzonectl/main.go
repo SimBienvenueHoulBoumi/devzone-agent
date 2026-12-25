@@ -33,6 +33,7 @@ const usage = `usage:
   devzonectl agent revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
   devzonectl console install --domain <domain> [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
                              [--cluster-issuer <name>] [--sso-namespace <ns>]   adopt an existing issuer or SSO
+                             [--sentinel-image <ref>] [--web-image <ref>]       images other than the pinned ones
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -346,6 +347,9 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	// Adoption d'une installation existante : son ClusterIssuer, ses middlewares SSO.
 	clusterIssuer := fs.String("cluster-issuer", "", "")
 	ssoNamespace := fs.String("sso-namespace", "", "")
+	// Images autres que celles épinglées : versions d'infra-ansible, registre local du paquet hors ligne.
+	sentinelImage := fs.String("sentinel-image", "", "")
+	webImage := fs.String("web-image", "", "")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
@@ -358,6 +362,12 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	}
 	if *ssoNamespace != "" {
 		opts.SSONamespace = *ssoNamespace
+	}
+	if *sentinelImage != "" {
+		opts.SentinelImage = *sentinelImage
+	}
+	if *webImage != "" {
+		opts.WebImage = *webImage
 	}
 	if err := opts.Validate(); err != nil {
 		return err
@@ -386,8 +396,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err := console.Install(ctx, target, opts, *wait); err != nil {
 		return fmt.Errorf("console: %w", err)
 	}
-	fmt.Fprintf(out, "✔ console running in namespace %s (sentinel %s, sentinel-web %s)\n", opts.Namespace,
-		bootstrap.ConsoleVersion("sentinel"), bootstrap.ConsoleVersion("sentinel-web"))
+	fmt.Fprintf(out, "✔ console running in namespace %s (%s, %s)\n", opts.Namespace, opts.SentinelImage, opts.WebImage)
 	// Une installation adoptée garde ses comptes et son autorité : rien à indiquer.
 	if opts.SSONamespace == "sso" {
 		fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
