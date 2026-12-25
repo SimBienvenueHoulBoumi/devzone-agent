@@ -368,7 +368,8 @@ func ssoGrantAdmin(call zitadelCaller, projectID string) error {
 		return err
 	}
 	if len(users.Result) == 0 {
-		return fmt.Errorf("%w: user %s not found", errZitadelNotReady, zitadelAdminUser)
+		// Zitadel adopté (installé hors devzone) : son administrateur garde ses propres rôles.
+		return nil
 	}
 	userID := users.Result[0].ID
 	want := make([]string, 0, len(SSORoles))

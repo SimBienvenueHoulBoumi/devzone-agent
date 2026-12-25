@@ -337,7 +337,7 @@ spec:
       X-Auth-Request-Email: ""
       X-Auth-Request-Groups: ""
 ---
-# Interface et API derrière le SSO : connecté et porteur du rôle portail (sso-sso-portail).
+# Interface et API derrière le SSO : connecté et porteur du rôle portail (middleware sso-portail).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -345,7 +345,7 @@ metadata:
   namespace: {{ .Namespace }}
   annotations:
     cert-manager.io/cluster-issuer: {{ .Issuer }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd,sso-sso-portail@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Namespace }}-strip-identity@kubernetescrd,{{ .SSONamespace }}-sso-portail@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:
