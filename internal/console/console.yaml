@@ -188,6 +188,20 @@ spec:
               value: {{ .Domain }}
             - name: AGENT_SIGNING_KEY_FILE
               value: /etc/devzone-sentinel/signing-key/privateKey
+            # Page Membres : Zitadel par son service interne, en-tête Host du domaine externe ; jeton et projet
+            # du compte machine (Secret sentinel-zitadel), facultatifs : sans eux la page reste fermée.
+            - name: ZITADEL_URL
+              value: http://zitadel.zitadel.svc.cluster.local:8080
+            - name: ZITADEL_HOST
+              value: zitadel.{{ .Domain }}
+            - name: ZITADEL_PROJECT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-zitadel
+                  key: projectId
+                  optional: true
+            - name: ZITADEL_TOKEN_FILE
+              value: /etc/devzone-sentinel/zitadel/token
           resources:
             requests:
               cpu: 100m
@@ -219,6 +233,9 @@ spec:
             - name: agent-signing-key
               mountPath: /etc/devzone-sentinel/signing-key
               readOnly: true
+            - name: zitadel
+              mountPath: /etc/devzone-sentinel/zitadel
+              readOnly: true
       volumes:
         - name: metrics
           persistentVolumeClaim:
@@ -235,6 +252,14 @@ spec:
             items:
               - key: privateKey
                 path: privateKey
+        - name: zitadel
+          secret:
+            secretName: sentinel-zitadel
+            optional: true
+            defaultMode: 292
+            items:
+              - key: token
+                path: token
 ---
 apiVersion: v1
 kind: Service
