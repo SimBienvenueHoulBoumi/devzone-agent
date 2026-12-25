@@ -250,3 +250,31 @@ func TestObjectsExposeTheConsoleBehindTheSSOExceptAgentsProbesAndHealth(t *testi
 		}
 	}
 }
+
+func TestAdoptionUsesTheExistingIssuerAndSSO(t *testing.T) {
+	o := Defaults("devzone.internal")
+	o.Issuer, o.SSONamespace = "devzone-local-ca", "traefik"
+	req, err := o.Request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range req.Modules {
+		if m.Name == "sso" {
+			t.Error("the sso module is installed although an SSO is adopted")
+		}
+	}
+	if req.Issuer != "" || req.ClusterIssuer != "devzone-local-ca" || req.TLSIssuer() != "devzone-local-ca" {
+		t.Errorf("issuer %q cluster issuer %q: the self-signed authority must not be created", req.Issuer, req.ClusterIssuer)
+	}
+	objs, err := Objects(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := find(t, objs, "Ingress", "sentinel")
+	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,traefik-sso-portail@kubernetescrd" {
+		t.Errorf("middlewares = %q", got)
+	}
+	if got := ui.GetAnnotations()["cert-manager.io/cluster-issuer"]; got != "devzone-local-ca" {
+		t.Errorf("issuer = %q", got)
+	}
+}

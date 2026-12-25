@@ -32,6 +32,7 @@ const usage = `usage:
   devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
   devzonectl agent revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
   devzonectl console install --domain <domain> [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
+                             [--cluster-issuer <name>] [--sso-namespace <ns>]   adopt an existing issuer or SSO
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -342,6 +343,9 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	kubeCtx := fs.String("context", "", "")
 	kubeconfig := fs.String("kubeconfig", "", "")
 	wait := fs.Duration("wait", 30*time.Minute, "")
+	// Adoption d'une installation existante : son ClusterIssuer, ses middlewares SSO.
+	clusterIssuer := fs.String("cluster-issuer", "", "")
+	ssoNamespace := fs.String("sso-namespace", "", "")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
@@ -349,6 +353,12 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		return fmt.Errorf("console install: --domain is required\n%s", usage)
 	}
 	opts := console.Defaults(*domain)
+	if *clusterIssuer != "" {
+		opts.Issuer = *clusterIssuer
+	}
+	if *ssoNamespace != "" {
+		opts.SSONamespace = *ssoNamespace
+	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}
@@ -361,12 +371,12 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
 	defer target.Close()
-	fmt.Fprintf(out, "… installing Argo CD and the base modules: %s\n", strings.Join(console.BaseModules, ", "))
+	fmt.Fprintf(out, "… installing Argo CD and the base modules: %s\n", strings.Join(opts.Modules(), ", "))
 	external, err := target.InstallBase(ctx, req)
 	if err != nil {
 		return fmt.Errorf("base modules: %w", err)
 	}
-	if err := console.WaitModules(ctx, target, console.BaseModules, external, *wait); err != nil {
+	if err := console.WaitModules(ctx, target, opts.Modules(), external, *wait); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "✔ base modules healthy")
@@ -378,6 +388,9 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	}
 	fmt.Fprintf(out, "✔ console running in namespace %s (sentinel %s, sentinel-web %s)\n", opts.Namespace,
 		bootstrap.ConsoleVersion("sentinel"), bootstrap.ConsoleVersion("sentinel-web"))
-	fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
+	// Une installation adoptée garde ses comptes et son autorité : rien à indiquer.
+	if opts.SSONamespace == "sso" {
+		fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
+	}
 	return nil
 }

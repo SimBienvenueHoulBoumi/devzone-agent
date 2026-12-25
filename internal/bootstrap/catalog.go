@@ -44,6 +44,20 @@ type Request struct {
 	Modules []Module
 	Domain  string
 	Issuer  string
+	// ClusterIssuer : ClusterIssuer existant de l'administrateur, utilisé à la place de devzone-selfsigned ;
+	// réglé par devzonectl seulement, jamais lu dans une instruction signée.
+	ClusterIssuer string
+}
+
+// TLSIssuer : ClusterIssuer des certificats des modules ; vide sans émetteur (certificat par défaut de Traefik).
+func (r Request) TLSIssuer() string {
+	switch {
+	case r.ClusterIssuer != "":
+		return r.ClusterIssuer
+	case r.Issuer == IssuerSelfSigned:
+		return SelfSignedIssuer
+	}
+	return ""
 }
 
 // IssuerSelfSigned : émetteur cert-manager autosigné créé par l'agent (seule valeur admise).

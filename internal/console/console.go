@@ -66,6 +66,9 @@ type Options struct {
 	WebImage      string
 	// Issuer : ClusterIssuer cert-manager du certificat de la console (celui des modules du socle).
 	Issuer string
+	// SSONamespace : namespace des middlewares sso-<rôle> ; autre que sso, un SSO existant est adopté et le
+	// module sso n'est pas installé.
+	SSONamespace string
 }
 
 // Defaults : options d'une installation sur domain, avec les images épinglées dans versions.yaml.
@@ -76,6 +79,7 @@ func Defaults(domain string) Options {
 		SentinelImage: ImageRegistry + "devzone-sentinel:" + bootstrap.ConsoleVersion("sentinel"),
 		WebImage:      ImageRegistry + "devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"),
 		Issuer:        bootstrap.SelfSignedIssuer,
+		SSONamespace:  "sso",
 	}
 }
 
@@ -84,7 +88,7 @@ func (o Options) Validate() error {
 	if len(o.Domain) > 253 || !domainRe.MatchString(o.Domain) {
 		return fmt.Errorf("%w: domain %q", ErrInvalidOptions, o.Domain)
 	}
-	for name, v := range map[string]string{"namespace": o.Namespace, "issuer": o.Issuer} {
+	for name, v := range map[string]string{"namespace": o.Namespace, "issuer": o.Issuer, "sso namespace": o.SSONamespace} {
 		if !domainRe.MatchString(v+".x") || strings.Contains(v, ".") {
 			return fmt.Errorf("%w: %s %q", ErrInvalidOptions, name, v)
 		}
@@ -98,8 +102,30 @@ func (o Options) Validate() error {
 }
 
 // Request : demande d'installation des modules du socle sur le domaine, avec l'émetteur autosigné.
+// Avec un ClusterIssuer existant, il remplace l'autorité autosignée, qui n'est pas créée.
 func (o Options) Request() (bootstrap.Request, error) {
-	return bootstrap.ParseRequest("modules=" + strings.Join(BaseModules, ",") + ";domain=" + o.Domain + ";issuer=" + bootstrap.IssuerSelfSigned)
+	req, err := bootstrap.ParseRequest("modules=" + strings.Join(o.Modules(), ",") + ";domain=" + o.Domain + ";issuer=" + bootstrap.IssuerSelfSigned)
+	if err != nil {
+		return req, err
+	}
+	if o.Issuer != bootstrap.SelfSignedIssuer {
+		req.Issuer, req.ClusterIssuer = "", o.Issuer
+	}
+	return req, nil
+}
+
+// Modules : modules du socle à installer ; sans sso quand un SSO existant est adopté.
+func (o Options) Modules() []string {
+	if o.SSONamespace == "sso" {
+		return append([]string(nil), BaseModules...)
+	}
+	var out []string
+	for _, m := range BaseModules {
+		if m != "sso" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // Objects rend les objets appliqués à chaque installation (ordre du manifeste : namespace d'abord).
