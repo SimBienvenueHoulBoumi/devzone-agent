@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,8 @@ type fakeCluster struct {
 	configs   map[string]string
 	readyIn   int
 	failApply string
+	// objects : objets lus par Get, par kind/nom.
+	objects map[string]*unstructured.Unstructured
 }
 
 func newFake() *fakeCluster {
@@ -55,6 +59,17 @@ func (f *fakeCluster) DeploymentReady(context.Context, string, string) (bool, er
 		return false, nil
 	}
 	return true, nil
+}
+
+func (f *fakeCluster) Get(_ context.Context, o *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
+	cur, ok := f.objects[o.GetKind()+"/"+o.GetName()]
+	if ok && o.GetKind() == "Deployment" && f.readyIn > 0 {
+		f.readyIn--
+		stale := cur.DeepCopy()
+		_ = unstructured.SetNestedField(stale.Object, int64(0), "status", "updatedReplicas")
+		return stale, true, nil
+	}
+	return cur, ok, nil
 }
 
 func noSleep(t *testing.T) {
@@ -203,3 +218,76 @@ func TestReadToken(t *testing.T) {
 		t.Error("missing token accepted")
 	}
 }
+
+// deployedAgent : déploiement d'un agent v0.1.0 relié à platform, déjà déployé.
+func deployedAgent(t *testing.T, platform string) *unstructured.Unstructured {
+	t.Helper()
+	objs, err := Render("v0.1.0", platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		if o.GetKind() == "Deployment" {
+			o.SetGeneration(2)
+			_ = unstructured.SetNestedMap(o.Object, map[string]any{
+				"observedGeneration": int64(2), "replicas": int64(1), "updatedReplicas": int64(1), "availableReplicas": int64(1),
+			}, "status")
+			return o
+		}
+	}
+	t.Fatal("no deployment")
+	return nil
+}
+
+func TestUpgradeKeepsTheRegistrationAndThePlatform(t *testing.T) {
+	noSleep(t)
+	f := newFake()
+	f.readyIn = 2
+	f.objects = map[string]*unstructured.Unstructured{"Deployment/devzone-agent": deployedAgent(t, "https://devzone.example.org")}
+	var out strings.Builder
+	if err := Upgrade(context.Background(), UpgradeOptions{Context: "lab", Version: "v0.2.0", Wait: time.Minute}, f, &out); err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	for _, s := range f.steps {
+		if strings.HasPrefix(s, "secret ") || strings.HasPrefix(s, "configmap ") {
+			t.Errorf("registration or CA touched: %s", s)
+		}
+		if strings.Contains(s, "devzone-installer") || strings.Contains(s, "devzone-agent-bootstrap") {
+			t.Errorf("bootstrap opt-in applied although it was not given: %s", s)
+		}
+	}
+	if !contains(f.steps, "apply Deployment/devzone-agent") {
+		t.Errorf("steps = %v", f.steps)
+	}
+	if !strings.Contains(out.String(), "v0.1.0 -> v0.2.0 (platform https://devzone.example.org)") || !strings.Contains(out.String(), "agent upgraded") {
+		t.Errorf("output = %q", out.String())
+	}
+	if f.readyIn != 0 {
+		t.Error("upgrade did not wait for the roll-out")
+	}
+}
+
+func TestUpgradeKeepsAGivenBootstrapOptIn(t *testing.T) {
+	f := newFake()
+	binding := &unstructured.Unstructured{}
+	f.objects = map[string]*unstructured.Unstructured{
+		"Deployment/devzone-agent":            deployedAgent(t, "https://devzone.example.org"),
+		"RoleBinding/devzone-agent-bootstrap": binding,
+	}
+	if err := Upgrade(context.Background(), UpgradeOptions{Context: "lab", Version: "v0.2.0"}, f, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(f.steps, "apply RoleBinding/devzone-agent-bootstrap") {
+		t.Errorf("opt-in not kept: %v", f.steps)
+	}
+}
+
+func TestUpgradeRefusesWithoutAnInstalledAgent(t *testing.T) {
+	f := newFake()
+	err := Upgrade(context.Background(), UpgradeOptions{Context: "lab", Version: "v0.2.0"}, f, io.Discard)
+	if err == nil || len(f.steps) != 0 {
+		t.Errorf("err %v steps %v", err, f.steps)
+	}
+}
+
+func contains(steps []string, s string) bool { return slices.Contains(steps, s) }
