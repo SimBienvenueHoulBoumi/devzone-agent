@@ -354,3 +354,54 @@ func TestInstallLeavesTheAuthorityOfAnAdoptedIssuer(t *testing.T) {
 		t.Error("devzone-ca overwritten for an adopted issuer")
 	}
 }
+
+func TestTheConsoleRegistersItsOwnClusterOnlyWhenAsked(t *testing.T) {
+	env := func(o Options) string {
+		objs, err := Objects(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, obj := range objs {
+			if obj.GetKind() == "Deployment" && obj.GetName() == "sentinel" {
+				b, _ := json.Marshal(obj.Object)
+				return string(b)
+			}
+		}
+		t.Fatal("no sentinel Deployment")
+		return ""
+	}
+	o := Defaults("devzone.internal")
+	if strings.Contains(env(o), "LOCAL_CLUSTER_NAME") {
+		t.Error("local registration enabled without --local-cluster")
+	}
+	o.LocalCluster, o.LocalEnvironment = "devzone", "dev"
+	if got := env(o); !strings.Contains(got, `"LOCAL_CLUSTER_NAME","value":"devzone"`) || !strings.Contains(got, "sentinel-local-registration") {
+		t.Errorf("local registration not configured: %s", got)
+	}
+	for _, bad := range [][2]string{{"Devzone", "dev"}, {"devzone", "staging"}, {"a b", "dev"}} {
+		o.LocalCluster, o.LocalEnvironment = bad[0], bad[1]
+		if err := o.Validate(); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestExtraModulesAreInstalledWithTheBase(t *testing.T) {
+	o := Defaults("devzone.internal")
+	o.Extra = []string{"gitlab", "nexus", "traefik"}
+	got := strings.Join(o.Modules(), ",")
+	if got != "traefik,cert-manager,cloudnative-pg,zitadel,sso,gitlab,nexus" {
+		t.Errorf("modules = %s", got)
+	}
+	req, err := o.Request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Modules) != 7 {
+		t.Errorf("request modules = %v", req.Modules)
+	}
+	o.Extra = []string{"not-a-module"}
+	if _, err := o.Request(); err == nil {
+		t.Error("unknown module accepted")
+	}
+}

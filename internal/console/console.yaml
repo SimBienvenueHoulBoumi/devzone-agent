@@ -69,7 +69,7 @@ rules:
     verbs: [get, list, watch, update, patch]
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [sentinel-secrets]
+    resourceNames: [sentinel-secrets, sentinel-local-registration]
     verbs: [get, list, watch, update, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -171,6 +171,15 @@ spec:
               value: sentinel-clusters
             - name: PLATFORM_URL
               value: https://{{ .Domain }}
+{{- if .LocalCluster }}
+            # Cluster de la console : la console tient son jeton d'enregistrement dans un Secret (#158).
+            - name: LOCAL_CLUSTER_NAME
+              value: {{ .LocalCluster }}
+            - name: LOCAL_CLUSTER_ENVIRONMENT
+              value: {{ .LocalEnvironment }}
+            - name: LOCAL_REGISTRATION_SECRET
+              value: sentinel-local-registration
+{{- end }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
