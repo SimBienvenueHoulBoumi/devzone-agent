@@ -329,15 +329,7 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 			source["kustomize"] = m.kustomize(req)
 		}
 	}
-	values := map[string]any{}
-	for k, v := range m.Values {
-		values[k] = v
-	}
-	if m.values != nil {
-		for k, v := range m.values(req) {
-			values[k] = v
-		}
-	}
+	values := ModuleValues(m, req)
 	if len(values) > 0 {
 		source["helm"] = map[string]any{"valuesObject": values}
 	}
@@ -395,3 +387,23 @@ func names(modules []Module) []string {
 	}
 	return out
 }
+
+// ModuleValues fusionne les valeurs fixes du module et celles de la demande (valeurs Helm de son Application).
+func ModuleValues(m Module, req Request) map[string]any {
+	values := map[string]any{}
+	for k, v := range m.Values {
+		values[k] = v
+	}
+	if m.values != nil {
+		for k, v := range m.values(req) {
+			values[k] = v
+		}
+	}
+	return values
+}
+
+// ArgoCDManifest renvoie le manifeste d'Argo CD embarqué (rendu du chart épinglé).
+func ArgoCDManifest() []byte { return argocdManifest }
+
+// Operands renvoie les images que le module lance lui-même, hors de son chart (bases CloudNativePG).
+func (m Module) Operands() []string { return m.operands }

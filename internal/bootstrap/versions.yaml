@@ -18,6 +18,12 @@ modules:
   gitlab: "5.4.0"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.2.2"
+# Images lancées hors des charts, épinglées pour le paquet hors ligne (devzonectl bundle create).
+images:
+  # PostgreSQL des bases des modules, lancé par CloudNativePG (défaut de l'opérateur 1.31.0 du chart 0.30.0).
+  postgresql: "ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie"
+  # Registre local du paquet hors ligne.
+  zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
   sentinel: "v0.18.0"

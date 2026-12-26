@@ -157,6 +157,30 @@ désigne le Service d'un Zitadel installé hors devzone (par défaut `devzone-zi
 En fin d'installation, la commande indique l'adresse, le compte du premier administrateur et la commande qui lit
 son mot de passe dans le cluster (il n'est jamais affiché). Le paquet hors ligne arrive dans une étape suivante.
 
+## Paquet hors ligne (devzonectl bundle create)
+
+Première étape de l'installation sans réseau : sur une machine en ligne, `bundle create`
+rassemble tout ce que la console et le catalogue installent, aux versions épinglées de
+`internal/bootstrap/versions.yaml`.
+
+```sh
+devzonectl bundle create --output devzone-v0.19.0.tar --platform linux/amd64,linux/arm64
+```
+
+- Charts : téléchargés depuis l'index de leur dépôt, refusés si leur sha256 diffère de l'index.
+- Images : trouvées en rendant chaque chart avec les valeurs de son module (pods de test exclus),
+  plus celles que les modules lancent eux-mêmes (PostgreSQL des bases CloudNativePG), Argo CD,
+  la console, l'agent et le registre local (zot). Copiées dans un dossier OCI (`images/`).
+- `bundle.json` liste charts et images ; `SHA256SUMS` couvre bundle.json, les charts et l'index
+  OCI (les blobs sont nommés par leur propre sha256).
+- `--modules a,b` : une partie du catalogue, dépendances comprises ; `--plan` affiche la liste
+  sans rien copier ; `--platform` garde seulement ces architectures (les images référencées par
+  digest restent entières) ; `--agent-version` : agent embarqué (défaut : version de devzonectl).
+- L'opérateur d'organisations (source git) n'est pas encore embarqué : il est signalé.
+
+Étapes suivantes (#90) : chargement du paquet dans un registre zot du cluster
+(`console install --bundle`), puis réécriture des sources du catalogue vers ce registre.
+
 ## Format d'inventaire
 
 L'inventaire brut est un objet JSON dont toutes les clés de premier niveau sont

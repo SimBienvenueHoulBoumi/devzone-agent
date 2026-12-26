@@ -18,6 +18,7 @@ type pinnedVersions struct {
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
 	Console map[string]string `json:"console"`
+	Images  map[string]string `json:"images"`
 }
 
 var versions = mustVersions(versionsFile)
@@ -45,6 +46,15 @@ func ConsoleVersion(component string) string {
 	v, ok := versions.Console[component]
 	if !ok || v == "" {
 		panic("versions.yaml: no version for console component " + component)
+	}
+	return v
+}
+
+// PinnedImage renvoie l'image épinglée name de versions.yaml (images lancées hors des charts).
+func PinnedImage(name string) string {
+	v, ok := versions.Images[name]
+	if !ok || v == "" {
+		panic("versions.yaml: no image " + name)
 	}
 	return v
 }
