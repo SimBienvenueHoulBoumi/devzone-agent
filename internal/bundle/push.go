@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -25,30 +24,22 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/registry"
-)
 
-// registryRe : hôte[:port] en minuscules suivi d'un chemin facultatif (projet Harbor, groupe GitLab…).
-var registryRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+)
 
 // ErrInvalidBundle : paquet incomplet, modifié ou malformé.
 var ErrInvalidBundle = errors.New("invalid bundle")
 
 // ValidateRegistry refuse un registre hors du gabarit hôte[:port]/chemin.
-func ValidateRegistry(reg string) error {
-	if len(reg) > 255 || !registryRe.MatchString(reg) {
-		return fmt.Errorf("registry %q: want host[:port]/path in lowercase", reg)
-	}
-	return nil
-}
+func ValidateRegistry(reg string) error { return bootstrap.ValidateRegistry(reg) }
 
 // Mirror : nom d'une image du paquet dans le registre de l'organisation, hôte d'origine gardé (pas de collision).
-func Mirror(registry, ref string) string {
-	return registry + "/" + Canonical(ref)
-}
+func Mirror(registry, ref string) string { return bootstrap.MirrorImage(registry, ref) }
 
 // ChartRef : nom OCI d'un chart du paquet dans le registre de l'organisation.
 func ChartRef(registry, chart, version string) string {
-	return registry + "/charts/" + chart + ":" + version
+	return bootstrap.ChartRepository(registry) + "/" + chart + ":" + version
 }
 
 // Pusher envoie images et charts vers le registre.

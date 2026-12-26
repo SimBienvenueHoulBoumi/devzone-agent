@@ -291,3 +291,38 @@ func TestUpgradeRefusesWithoutAnInstalledAgent(t *testing.T) {
 }
 
 func contains(steps []string, s string) bool { return slices.Contains(steps, s) }
+
+func TestInstallFromTheRegistryAndUpgradeKeepsIt(t *testing.T) {
+	objs, err := RenderFrom("v0.2.0", "https://devzone.example.org", "registry.corp/devzone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dep *unstructured.Unstructured
+	for _, o := range objs {
+		if o.GetKind() == "Deployment" {
+			dep = o
+		}
+	}
+	platform, version, registry, err := installedAgent(dep.Object)
+	if err != nil || platform != "https://devzone.example.org" || version != "v0.2.0" || registry != "registry.corp/devzone" {
+		t.Errorf("installed: %q %q %q %v", platform, version, registry, err)
+	}
+	ctrs, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+	if img := ctrs[0].(map[string]any)["image"]; img != "registry.corp/devzone/ghcr.io/simbienvenuehoulboumi/devzone-agent/agent:v0.2.0" {
+		t.Errorf("image = %v", img)
+	}
+	if _, err := RenderFrom("v0.2.0", "https://devzone.example.org", "https://evil"); err == nil {
+		t.Error("invalid registry accepted")
+	}
+	dep.SetGeneration(1)
+	_ = unstructured.SetNestedMap(dep.Object, map[string]any{"observedGeneration": int64(1), "replicas": int64(1), "updatedReplicas": int64(1), "availableReplicas": int64(1)}, "status")
+	f := newFake()
+	f.objects = map[string]*unstructured.Unstructured{"Deployment/devzone-agent": dep}
+	var out strings.Builder
+	if err := Upgrade(context.Background(), UpgradeOptions{Context: "lab", Version: "v0.3.0"}, f, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "v0.2.0 -> v0.3.0") {
+		t.Errorf("output = %q", out.String())
+	}
+}

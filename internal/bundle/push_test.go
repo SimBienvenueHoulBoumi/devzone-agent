@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -51,7 +52,7 @@ func fixture(t *testing.T) string {
 }
 
 func TestPushSendsImagesAndChartsToARealRegistry(t *testing.T) {
-	srv := httptest.NewServer(registry.New())
+	srv := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	reg := u.Host + "/devzone"

@@ -69,7 +69,7 @@ func zitadelPrepare(ctx context.Context, in *Installer, req Request) error {
 		"metadata":   map[string]any{"name": "zitadel-db", "namespace": ns},
 		"spec": map[string]any{
 			// Image épinglée (versions.yaml) : connue du paquet hors ligne, réécrite vers son registre local.
-			"imageName":             PinnedImage("postgresql"),
+			"imageName":             req.Image(PinnedImage("postgresql")),
 			"instances":             int64(1),
 			"storage":               map[string]any{"size": "5Gi"},
 			"enableSuperuserAccess": true,

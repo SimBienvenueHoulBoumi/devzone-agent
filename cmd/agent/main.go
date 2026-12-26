@@ -76,7 +76,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap client: %w", err)
 	}
-	base := bootstrap.NewReporter(clientset, dyn, cfg.PodNamespace, bootstrap.NewInstaller(installerCluster))
+	installer := bootstrap.NewInstaller(installerCluster)
+	// Paquet hors ligne : le registre vient du déploiement (devzonectl agent install --registry).
+	if err := installer.SetRegistry(cfg.Registry); err != nil {
+		return fmt.Errorf("DEVZONE_REGISTRY: %w", err)
+	}
+	base := bootstrap.NewReporter(clientset, dyn, cfg.PodNamespace, installer)
 	collector := cluster.NewCollector(clientset)
 	inventoryCollector := inventory.NewCollector(clientset).WithLogger(logger)
 

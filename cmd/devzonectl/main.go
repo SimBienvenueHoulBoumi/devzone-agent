@@ -33,6 +33,7 @@ var version = "dev"
 const usage = `usage:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
                            [--version <vX.Y.Z>] [--ca-file <pem>] [--allow-bootstrap] [--wait <duration>]
+                           [--registry <host[:port]/path>]   agent and its installations from the offline bundle
                            [config repository options]
   devzonectl agent upgrade [--version <vX.Y.Z>] [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
   devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
@@ -41,6 +42,7 @@ const usage = `usage:
                              [--cluster-issuer <name>] [--sso-namespace <ns>]   adopt an existing issuer or SSO
                              [--sentinel-image <ref>] [--web-image <ref>]       images other than the pinned ones
                              [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
+                             [--registry <host[:port]/path>]                    install from the offline bundle pushed there
   devzonectl bundle create --output <file.tar> [--modules <a,b>] [--agent-version <vX.Y.Z>] [--plan]
                             [--platform <os/arch,…>]   architectures kept (default: all)
   devzonectl bundle push --bundle <file.tar|dir> --registry <host[:port]/path> [--ca-file <pem>] [--plain-http]
@@ -211,6 +213,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	agentVersion := fs.String("version", version, "")
 	caFile := fs.String("ca-file", "", "")
 	allow := fs.Bool("allow-bootstrap", false, "")
+	registry := fs.String("registry", "", "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
 	rf := addRepoFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -248,7 +251,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	}
 	if err := install.Run(ctx, install.Options{
 		Context: name, Platform: *platform, Version: *agentVersion, Token: tok, CA: ca,
-		AllowBootstrap: *allow, Wait: *wait,
+		AllowBootstrap: *allow, Wait: *wait, Registry: *registry,
 	}, cluster, out); err != nil {
 		return err
 	}
@@ -350,7 +353,7 @@ func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]
 }
 
 // openConsole ouvre le cluster du kubeconfig avec ses propres droits ; remplacée dans les tests.
-var openConsole = func(kubeconfig, kubeContext, zitadelService string) (consoleTarget, error) {
+var openConsole = func(kubeconfig, kubeContext, zitadelService, registry string) (consoleTarget, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfig != "" {
 		rules.ExplicitPath = kubeconfig
@@ -368,6 +371,9 @@ var openConsole = func(kubeconfig, kubeContext, zitadelService string) (consoleT
 	// Pourquoi : devzonectl tourne sur le poste de l'administrateur, hors du cluster, où le service de
 	// Zitadel ne répond pas ; la configuration du SSO passe par une redirection de port.
 	installer.UseZitadelForward(cfg, zitadelService)
+	if err := installer.SetRegistry(registry); err != nil {
+		return nil, err
+	}
 	return ownerTarget{Kube: kube, installer: installer}, nil
 }
 
@@ -393,6 +399,8 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	ssoNamespace := fs.String("sso-namespace", "", "")
 	// Service d'un Zitadel installé hors devzone (sinon celui de la release devzone-zitadel).
 	zitadelService := fs.String("zitadel-service", "", "")
+	// Paquet hors ligne : registre de l'organisation où devzonectl bundle push l'a chargé.
+	registry := fs.String("registry", "", "")
 	// Images autres que celles épinglées : versions d'infra-ansible, registre local du paquet hors ligne.
 	sentinelImage := fs.String("sentinel-image", "", "")
 	webImage := fs.String("web-image", "", "")
@@ -412,6 +420,13 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if *zitadelService != "" {
 		opts.ZitadelService = *zitadelService
 	}
+	if *registry != "" {
+		if err := bootstrap.ValidateRegistry(*registry); err != nil {
+			return err
+		}
+		opts.SentinelImage = bootstrap.MirrorImage(*registry, opts.SentinelImage)
+		opts.WebImage = bootstrap.MirrorImage(*registry, opts.WebImage)
+	}
 	if *sentinelImage != "" {
 		opts.SentinelImage = *sentinelImage
 	}
@@ -425,7 +440,8 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	target, err := openConsole(*kubeconfig, *kubeCtx, opts.ZitadelService)
+	req.Registry = *registry
+	target, err := openConsole(*kubeconfig, *kubeCtx, opts.ZitadelService, *registry)
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}

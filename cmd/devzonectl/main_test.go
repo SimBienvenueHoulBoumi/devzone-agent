@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -215,8 +216,9 @@ type fakeConsole struct {
 	steps    []string
 	req      bootstrap.Request
 	external []string
-	// zitadelService : Service de Zitadel reçu par openConsole.
+	// zitadelService et registry : reçus par openConsole.
 	zitadelService string
+	registry       string
 }
 
 func (f *fakeConsole) Apply(_ context.Context, o *unstructured.Unstructured) error {
@@ -254,7 +256,10 @@ func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]s
 func withConsole(t *testing.T, f *fakeConsole) {
 	t.Helper()
 	prev := openConsole
-	openConsole = func(_, _, service string) (consoleTarget, error) { f.zitadelService = service; return f, nil }
+	openConsole = func(_, _, service, registry string) (consoleTarget, error) {
+		f.zitadelService, f.registry = service, registry
+		return f, nil
+	}
 	t.Cleanup(func() { openConsole = prev })
 }
 
@@ -377,7 +382,10 @@ func (bundleCharts) Fetch(context.Context, string, string, string) ([]byte, stri
 
 type bundleRenderer struct{}
 
-func (bundleRenderer) Images([]byte, map[string]any, string, string) ([]string, error) {
+func (bundleRenderer) Images(_ []byte, values map[string]any, _, _ string) ([]string, error) {
+	if raw, _ := json.Marshal(values); strings.Contains(string(raw), bootstrap.MirrorPlaceholder) {
+		return []string{bootstrap.MirrorImage(bootstrap.MirrorPlaceholder, "example.org/app:1")}, nil
+	}
 	return []string{"example.org/app:1"}, nil
 }
 
@@ -480,5 +488,24 @@ func TestBundlePushRefusesBadArgumentsBeforeTouchingTheRegistry(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"bundle", "push", "--bundle", dir, "--registry", "registry.corp/devzone"}, nil, io.Discard, nil); !errors.Is(err, bundle.ErrInvalidBundle) {
 		t.Errorf("empty directory: %v", err)
+	}
+}
+
+func TestConsoleInstallFromTheRegistry(t *testing.T) {
+	f := &fakeConsole{}
+	withConsole(t, f)
+	var out strings.Builder
+	args := []string{"console", "install", "--domain", "acme.example", "--registry", "registry.corp/devzone"}
+	if err := run(context.Background(), args, nil, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.registry != "registry.corp/devzone" || f.req.Registry != "registry.corp/devzone" {
+		t.Errorf("registry %q request %q", f.registry, f.req.Registry)
+	}
+	if !strings.Contains(out.String(), "registry.corp/devzone/ghcr.io/simbienvenuehoulboumi/devzone-sentinel:") {
+		t.Errorf("console images not from the registry: %q", out.String())
+	}
+	if err := run(context.Background(), []string{"console", "install", "--domain", "acme.example", "--registry", "https://evil"}, nil, io.Discard, nil); err == nil {
+		t.Error("invalid registry accepted")
 	}
 }

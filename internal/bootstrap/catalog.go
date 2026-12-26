@@ -49,6 +49,9 @@ type Request struct {
 	// ClusterIssuer : ClusterIssuer existant de l'administrateur, utilisé à la place de devzone-selfsigned ;
 	// réglé par devzonectl seulement, jamais lu dans une instruction signée.
 	ClusterIssuer string
+	// Registry : registre de l'organisation où le paquet hors ligne est chargé ; vide, sources publiques.
+	// Choisi par le propriétaire du cluster (devzonectl), jamais par une instruction signée.
+	Registry string
 }
 
 // TLSIssuer : ClusterIssuer des certificats des modules ; vide sans émetteur (certificat par défaut de Traefik).
