@@ -442,3 +442,43 @@ func TestBundleCreateRefusesBadArguments(t *testing.T) {
 		t.Errorf("images copied: %v", copied)
 	}
 }
+
+type recordPusher struct{ refs []string }
+
+func (r *recordPusher) PushIndex(_ context.Context, dst string, _ v1.ImageIndex) error {
+	r.refs = append(r.refs, dst)
+	return nil
+}
+func (r *recordPusher) PushImage(_ context.Context, dst string, _ v1.Image) error {
+	r.refs = append(r.refs, dst)
+	return nil
+}
+func (r *recordPusher) PushChart(_ context.Context, dst string, _ []byte) error {
+	r.refs = append(r.refs, dst)
+	return nil
+}
+
+func TestBundlePushRefusesBadArgumentsBeforeTouchingTheRegistry(t *testing.T) {
+	called := false
+	prev := newPusher
+	newPusher = func([]byte, bool) (bundle.Pusher, error) { called = true; return &recordPusher{}, nil }
+	t.Cleanup(func() { newPusher = prev })
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"bundle", "push"},
+		{"bundle", "push", "--bundle", dir},
+		{"bundle", "push", "--bundle", dir, "--registry", "https://registry.corp"},
+		{"bundle", "push", "--bundle", filepath.Join(dir, "absent.tar"), "--registry", "registry.corp/devzone"},
+		{"bundle", "push", "--bundle", dir, "--registry", "registry.corp/devzone", "--ca-file", filepath.Join(dir, "absent.pem")},
+	} {
+		if err := run(context.Background(), args, nil, io.Discard, nil); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+	if called {
+		t.Error("registry opened for invalid arguments")
+	}
+	if err := run(context.Background(), []string{"bundle", "push", "--bundle", dir, "--registry", "registry.corp/devzone"}, nil, io.Discard, nil); !errors.Is(err, bundle.ErrInvalidBundle) {
+		t.Errorf("empty directory: %v", err)
+	}
+}
