@@ -31,6 +31,17 @@ const (
 	EventsTokenSecret = "sentinel-events-token"
 	// SigningKeySecret : graine Ed25519 qui signe les instructions envoyées aux agents, générée une fois.
 	SigningKeySecret = "sentinel-agent-signing-key"
+	// LocalRegistrationSecret : jeton d'enregistrement du cluster de la console, tenu par la console (#158) ;
+	// lisible par l'administrateur du cluster seulement.
+	LocalRegistrationSecret = "sentinel-local-registration"
+	// LocalRegistrationKey : clé du jeton dans ce Secret.
+	LocalRegistrationKey = "token"
+)
+
+// clusterNameRe et environments : règles de la console pour le nom et l'environnement d'un cluster.
+var (
+	clusterNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	environments  = map[string]bool{"dev": true, "recette": true, "prod": true}
 )
 
 // readyPoll : intervalle de lecture de l'état des modules et des déploiements ; raccourci dans les tests.
@@ -71,6 +82,12 @@ type Options struct {
 	SSONamespace string
 	// ZitadelService : Service de Zitadel dans le namespace zitadel (page Membres, préparation des comptes).
 	ZitadelService string
+	// Extra : modules du catalogue installés en plus du socle (gitlab, nexus…).
+	Extra []string
+	// LocalCluster et LocalEnvironment : nom et environnement sous lesquels la console enregistre son propre
+	// cluster ; vide, la console attend un enregistrement depuis l'onboarding.
+	LocalCluster     string
+	LocalEnvironment string
 }
 
 // Defaults : options d'une installation sur domain, avec les images épinglées dans versions.yaml.
@@ -101,6 +118,9 @@ func (o Options) Validate() error {
 			return fmt.Errorf("%w: image %q", ErrInvalidOptions, img)
 		}
 	}
+	if o.LocalCluster != "" && (!clusterNameRe.MatchString(o.LocalCluster) || !environments[o.LocalEnvironment]) {
+		return fmt.Errorf("%w: local cluster %q (%q)", ErrInvalidOptions, o.LocalCluster, o.LocalEnvironment)
+	}
 	return nil
 }
 
@@ -117,16 +137,16 @@ func (o Options) Request() (bootstrap.Request, error) {
 	return req, nil
 }
 
-// Modules : modules du socle à installer ; sans sso quand un SSO existant est adopté.
+// Modules : modules du socle à installer, sans sso quand un SSO existant est adopté, puis les modules en plus.
 func (o Options) Modules() []string {
-	if o.SSONamespace == "sso" {
-		return append([]string(nil), BaseModules...)
-	}
 	var out []string
-	for _, m := range BaseModules {
-		if m != "sso" {
-			out = append(out, m)
+	seen := map[string]bool{}
+	for _, m := range append(append([]string(nil), BaseModules...), o.Extra...) {
+		if seen[m] || (m == "sso" && o.SSONamespace != "sso") {
+			continue
 		}
+		seen[m] = true
+		out = append(out, m)
 	}
 	return out
 }
@@ -250,6 +270,8 @@ func ensureSecrets(ctx context.Context, c Cluster, ns string) error {
 		SigningKeySecret:  {"privateKey": seed},
 		// Réglages saisis dans la console (jetons GitLab, registre) : vide à la création.
 		"sentinel-secrets": {},
+		// Tenu par la console, qui ne peut que modifier des Secrets nommés : créé vide.
+		LocalRegistrationSecret: {},
 	} {
 		_, found, err := c.GetSecret(ctx, ns, name)
 		if err != nil {

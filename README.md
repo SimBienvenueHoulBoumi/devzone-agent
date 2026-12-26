@@ -157,6 +157,28 @@ désigne le Service d'un Zitadel installé hors devzone (par défaut `devzone-zi
 En fin d'installation, la commande indique l'adresse, le compte du premier administrateur et la commande qui lit
 son mot de passe dans le cluster (il n'est jamais affiché). Le paquet hors ligne arrive dans une étape suivante.
 
+### Connecter le cluster de la console sans onboarding
+
+Sur une installation autogérée, le cluster qui héberge la console peut être enregistré sans passer par
+l'onboarding ni copier de jeton :
+
+```sh
+devzonectl console install --domain devzone.example.org --local-cluster devzone [--local-environment dev] \
+  [--modules gitlab,nexus]
+devzonectl agent install --from-console [--context <ctx>] [--allow-bootstrap] [options du dépôt de configuration]
+```
+
+- `--local-cluster <nom>` : la console garde un enregistrement valable de son propre cluster tant qu'aucun cluster
+  de ce nom n'est enregistré, et range son jeton dans le Secret `devzone-sentinel/sentinel-local-registration`
+  (lisible par l'administrateur du cluster seulement, renouvelé avant expiration, vidé une fois l'agent enregistré).
+  Sans cette option, rien ne change : l'enregistrement passe par l'onboarding.
+- `--modules <a,b>` : modules du catalogue installés avec le socle et attendus sains (GitLab, Nexus…).
+- `agent install --from-console` lit dans la console son URL, son autorité (ConfigMap `devzone-ca`) et ce jeton,
+  installe l'agent puis attend son enregistrement (3 min au plus). Un agent déjà enregistré est laissé tel quel
+  (`agent upgrade` le met à jour). Le jeton n'est jamais affiché.
+- Une réinstallation avec un autre jeton ou une autre autorité redémarre l'agent (annotation
+  `devzone.internal/install-digest`, empreinte qui ne contient pas le jeton).
+
 ## Paquet hors ligne (devzonectl bundle create)
 
 Première étape de l'installation sans réseau : sur une machine en ligne, `bundle create`

@@ -32,6 +32,7 @@ var version = "dev"
 
 const usage = `usage:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
+                           | --from-console [--console-namespace <ns>]   on the cluster of the console: no token to copy
                            [--version <vX.Y.Z>] [--ca-file <pem> | --ca-sha256 <fingerprint>] [--allow-bootstrap] [--wait <duration>]
                            [--registry <host[:port]/path>]   agent and its installations from the offline bundle
                            [config repository options]
@@ -43,6 +44,9 @@ const usage = `usage:
                              [--sentinel-image <ref>] [--web-image <ref>]       images other than the pinned ones
                              [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
                              [--registry <host[:port]/path>]                    install from the offline bundle pushed there
+                             [--modules <a,b>]                                  catalog modules installed with the base
+                             [--local-cluster <name> [--local-environment <dev|recette|prod>]]
+                                                                                the console registers its own cluster
   devzonectl bundle create --output <file.tar> [--modules <a,b>] [--agent-version <vX.Y.Z>] [--plan]
                             [--platform <os/arch,…>]   architectures kept (default: all)
   devzonectl bundle push --bundle <file.tar|dir> --registry <host[:port]/path> [--ca-file <pem>] [--plain-http]
@@ -217,6 +221,9 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	allow := fs.Bool("allow-bootstrap", false, "")
 	registry := fs.String("registry", "", "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
+	// Cluster de la console : URL, autorité et jeton sont lus dans la console, l'enregistrement est attendu.
+	fromConsole := fs.Bool("from-console", false, "")
+	consoleNS := fs.String("console-namespace", console.Namespace, "")
 	rf := addRepoFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -230,6 +237,17 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	}
 	if repo != nil && !*allow {
 		return errors.New("--config-repo needs --allow-bootstrap: Argo CD is installed under the bootstrap opt-in")
+	}
+	if *fromConsole {
+		if *platform != "" || *token != "" || *caFile != "" || *caPin != "" {
+			return errors.New("--from-console reads the platform, the token and the CA from the console: drop --platform, --token, --ca-file and --ca-sha256")
+		}
+		if err := install.ValidateVersion(*agentVersion); err != nil {
+			return err
+		}
+		return installFromConsole(ctx, *kubeconfig, *kubeCtx, *consoleNS, install.Options{
+			Version: *agentVersion, AllowBootstrap: *allow, Wait: *wait, Registry: *registry,
+		}, repo, out, open)
 	}
 	if err := install.ValidatePlatform(*platform); err != nil {
 		return err
@@ -274,6 +292,43 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 
 // fetchCA : téléchargement de l'autorité épinglée, remplacé dans les tests.
 var fetchCA = install.FetchPinnedCA
+
+// registerWait : attente du jeton tenu par la console, puis de l'enregistrement de l'agent.
+var registerWait = 3 * time.Minute
+
+// installFromConsole installe l'agent du cluster de la console avec ce qu'elle lui a préparé (#158). Déjà
+// enregistré, l'agent est laissé tel quel (agent upgrade le met à jour).
+func installFromConsole(ctx context.Context, kubeconfig, kubeCtx, ns string, opts install.Options, repo *bootstrap.ConfigRepo, out io.Writer, open clusterFactory) error {
+	cluster, name, err := open(kubeconfig, kubeCtx)
+	if err != nil {
+		return fmt.Errorf("kubeconfig: %w", err)
+	}
+	registered, err := install.Registered(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if registered {
+		fmt.Fprintf(out, "✔ agent already registered on %s\n", name)
+	} else {
+		c, err := install.FromConsole(ctx, cluster, ns, console.LocalRegistrationSecret, console.LocalRegistrationKey, registerWait)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "✔ registration prepared by the console %s\n", c.Platform)
+		opts.Context, opts.Platform, opts.Token, opts.CA = name, c.Platform, c.Token, c.CA
+		if err := install.Run(ctx, opts, cluster, out); err != nil {
+			return err
+		}
+		if err := install.WaitRegistered(ctx, cluster, registerWait); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "✔ agent registered in the console")
+	}
+	if !opts.AllowBootstrap {
+		return nil
+	}
+	return setupArgo(ctx, kubeconfig, kubeCtx, repo, out)
+}
 
 func shortPin(pin string) string {
 	p, err := install.NormalizePin(pin)
@@ -426,6 +481,10 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	// Images autres que celles épinglées : versions d'infra-ansible, registre local du paquet hors ligne.
 	sentinelImage := fs.String("sentinel-image", "", "")
 	webImage := fs.String("web-image", "", "")
+	// Modules du catalogue en plus du socle, et enregistrement du cluster de la console par elle-même.
+	modules := fs.String("modules", "", "")
+	localCluster := fs.String("local-cluster", "", "")
+	localEnv := fs.String("local-environment", "dev", "")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
@@ -455,6 +514,12 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if *webImage != "" {
 		opts.WebImage = *webImage
 	}
+	for _, m := range strings.Split(*modules, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			opts.Extra = append(opts.Extra, m)
+		}
+	}
+	opts.LocalCluster, opts.LocalEnvironment = *localCluster, *localEnv
 	if err := opts.Validate(); err != nil {
 		return err
 	}
