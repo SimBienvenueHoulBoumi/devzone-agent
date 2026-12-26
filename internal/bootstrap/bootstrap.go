@@ -28,7 +28,9 @@ const (
 	ManagedLabel = "devzone.io/generated"
 	// SelfSignedIssuer : ClusterIssuer cert-manager créé quand la demande choisit issuer=selfsigned.
 	SelfSignedIssuer = "devzone-selfsigned"
-	crdWait          = 2 * time.Minute
+	// SelfSignedCASecret : Secret (namespace cert-manager) de l'autorité de devzone-selfsigned.
+	SelfSignedCASecret = "devzone-ca"
+	crdWait            = 2 * time.Minute
 	// dependencyWait borne l'attente d'une CRD qu'Argo CD installe avec un module dépendance (cnpg, cert-manager).
 	dependencyWait = 8 * time.Minute
 	// runTimeout borne une installation complète ; elle ne dépend pas de la session du lien.
@@ -39,7 +41,7 @@ const (
 	certificateCRD = "certificates.cert-manager.io"
 	// selfSignedRootIssuer et selfSignedCA : racine autosignée et CA (Secret dans cert-manager) de devzone-selfsigned.
 	selfSignedRootIssuer = "devzone-selfsigned-root"
-	selfSignedCA         = "devzone-ca"
+	selfSignedCA         = SelfSignedCASecret
 )
 
 // Phases du socle, rapportées dans chaque message de vie.

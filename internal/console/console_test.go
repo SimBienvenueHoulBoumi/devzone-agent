@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -121,8 +122,11 @@ func TestRequestAsksForTheBaseModulesWithTheSelfSignedIssuer(t *testing.T) {
 
 // fakeCluster enregistre les écritures ; existing : secrets déjà présents ; readyAfter : lectures avant prêt.
 type fakeCluster struct {
-	log        []string
-	existing   map[string]bool
+	log      []string
+	existing map[string]bool
+	// secrets : données des secrets lus (autorité de cert-manager).
+	secrets    map[string]map[string]string
+	applied    map[string]*unstructured.Unstructured
 	created    map[string]map[string]any
 	readyAfter int
 	reads      int
@@ -130,10 +134,17 @@ type fakeCluster struct {
 
 func (f *fakeCluster) Apply(_ context.Context, o *unstructured.Unstructured) error {
 	f.log = append(f.log, "apply "+o.GetKind()+"/"+o.GetName())
+	if f.applied == nil {
+		f.applied = map[string]*unstructured.Unstructured{}
+	}
+	f.applied[o.GetKind()+"/"+o.GetName()] = o
 	return nil
 }
 
 func (f *fakeCluster) GetSecret(_ context.Context, _, name string) (map[string]string, bool, error) {
+	if d, ok := f.secrets[name]; ok {
+		return d, true, nil
+	}
 	return nil, f.existing[name], nil
 }
 
@@ -161,7 +172,7 @@ func index(log []string, entry string) int {
 }
 
 func TestInstallCreatesTheGeneratedSecretsOnlyWhenAbsentAndBeforeTheDeployments(t *testing.T) {
-	f := &fakeCluster{existing: map[string]bool{EventsTokenSecret: true}, readyAfter: 2}
+	f := &fakeCluster{existing: map[string]bool{EventsTokenSecret: true}, readyAfter: 2, secrets: selfSignedCA()}
 	if err := Install(context.Background(), f, Defaults("acme.example"), time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +190,7 @@ func TestInstallCreatesTheGeneratedSecretsOnlyWhenAbsentAndBeforeTheDeployments(
 }
 
 func TestInstallFailsWhenTheConsoleIsNotReadyInTime(t *testing.T) {
-	f := &fakeCluster{readyAfter: 1 << 30}
+	f := &fakeCluster{readyAfter: 1 << 30, secrets: selfSignedCA()}
 	err := Install(context.Background(), f, Defaults("acme.example"), 20*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("err = %v, want a readiness timeout", err)
@@ -297,5 +308,49 @@ func TestConsoleReachesZitadelByItsService(t *testing.T) {
 	o.ZitadelService = "evil.svc"
 	if _, err := Objects(o); err == nil {
 		t.Error("invalid service accepted")
+	}
+}
+
+func selfSignedCA() map[string]map[string]string {
+	return map[string]map[string]string{bootstrap.SelfSignedCASecret: {"ca.crt": "CA PEM", "tls.crt": "CA PEM"}}
+}
+
+func TestInstallGivesTheConsoleTheSelfSignedAuthority(t *testing.T) {
+	f := &fakeCluster{secrets: selfSignedCA()}
+	if err := Install(context.Background(), f, Defaults("acme.example"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	cm := f.applied["ConfigMap/"+CAConfigMap]
+	if cm == nil || cm.GetNamespace() != Namespace {
+		t.Fatalf("ConfigMap %s not applied: %v", CAConfigMap, f.log)
+	}
+	if v, _, _ := unstructured.NestedString(cm.Object, "data", "devzone-ca.crt"); v != "CA PEM" {
+		t.Errorf("CA = %q", v)
+	}
+	if index(f.log, "apply ConfigMap/"+CAConfigMap) > index(f.log, "apply Deployment/sentinel") {
+		t.Error("CA applied after the console deployment")
+	}
+	objs, _ := Objects(Defaults("acme.example"))
+	found := false
+	for _, o := range objs {
+		if o.GetKind() == "Deployment" && o.GetName() == "sentinel" {
+			raw, _ := json.Marshal(o.Object)
+			found = strings.Contains(string(raw), `"PLATFORM_CA_FILE","value":"/etc/devzone-ca/devzone-ca.crt"`)
+		}
+	}
+	if !found {
+		t.Error("sentinel lacks PLATFORM_CA_FILE")
+	}
+}
+
+func TestInstallLeavesTheAuthorityOfAnAdoptedIssuer(t *testing.T) {
+	f := &fakeCluster{}
+	o := Defaults("acme.example")
+	o.Issuer = "corp-ca"
+	if err := Install(context.Background(), f, o, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if f.applied["ConfigMap/"+CAConfigMap] != nil {
+		t.Error("devzone-ca overwritten for an adopted issuer")
 	}
 }
