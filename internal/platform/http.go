@@ -37,7 +37,7 @@ func NewHTTPClient(caFile string) (*http.Client, error) {
 				pool = x509.NewCertPool()
 			}
 			if !pool.AppendCertsFromPEM(pem) {
-				return nil, errors.New("CA_FILE ne contient aucun certificat PEM valide")
+				return nil, errors.New("CA_FILE contains no valid PEM certificate")
 			}
 			transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -546,5 +547,75 @@ func TestInstallTrustsTheCAPinnedByTheConsole(t *testing.T) {
 	both := append(args, "--ca-file", "x.pem")
 	if err := run(context.Background(), both, nil, io.Discard, opener(c, &ctxName)); err == nil {
 		t.Error("--ca-file with --ca-sha256 accepted")
+	}
+}
+
+// consoleCluster : cluster où tourne une console qui a préparé l'enregistrement de son cluster ; l'agent
+// s'enregistre dès que son manifeste est appliqué.
+type consoleCluster struct {
+	nopCluster
+	registered bool
+	token      []byte
+}
+
+func (c *consoleCluster) UpsertSecretKey(_ context.Context, _, _, key string, v []byte) error {
+	if key == install.TokenKey {
+		c.token = v
+	}
+	return nil
+}
+
+func (c *consoleCluster) Get(_ context.Context, o *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	switch o.GetKind() + "/" + o.GetNamespace() + "/" + o.GetName() {
+	case "Deployment/devzone-sentinel/sentinel":
+		return &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"containers": []any{map[string]any{"env": []any{map[string]any{"name": "PLATFORM_URL", "value": "https://devzone.internal"}}}},
+		}}}}}, true, nil
+	case "ConfigMap/devzone-sentinel/devzone-ca":
+		return &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"devzone-ca.crt": "CONSOLE-CA"}}}, true, nil
+	case "Secret/devzone-sentinel/sentinel-local-registration":
+		return &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"token": b64("local-token")}}}, true, nil
+	case "Secret/devzone-agent/devzone-agent":
+		if c.registered || c.applied > 0 {
+			return &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"agentToken": b64("agent")}}}, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func TestInstallFromConsoleRegistersTheClusterOfTheConsole(t *testing.T) {
+	c := &consoleCluster{}
+	var ctxName string
+	var out bytes.Buffer
+	args := []string{"agent", "install", "--from-console", "--context", "devzone", "--version", "v1.2.3", "--wait", "0"}
+	if err := run(context.Background(), args, strings.NewReader(""), &out, opener(c, &ctxName)); err != nil {
+		t.Fatal(err)
+	}
+	if string(c.token) != "local-token" || c.ca != "CONSOLE-CA" || c.applied == 0 {
+		t.Fatalf("token %q, CA %q, applied %d", c.token, c.ca, c.applied)
+	}
+	if !strings.Contains(out.String(), "agent registered in the console") || strings.Contains(out.String(), "local-token") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+func TestInstallFromConsoleLeavesARegisteredAgent(t *testing.T) {
+	c := &consoleCluster{registered: true}
+	var ctxName string
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"agent", "install", "--from-console", "--version", "v1.2.3"}, strings.NewReader(""), &out, opener(c, &ctxName)); err != nil {
+		t.Fatal(err)
+	}
+	if c.applied != 0 || c.token != nil || !strings.Contains(out.String(), "already registered") {
+		t.Fatalf("applied %d, token %q, output %s", c.applied, c.token, out.String())
+	}
+}
+
+func TestInstallFromConsoleRefusesAGivenToken(t *testing.T) {
+	err := run(context.Background(), []string{"agent", "install", "--from-console", "--token", "tok"}, strings.NewReader(""), io.Discard,
+		func(string, string) (install.Cluster, string, error) { t.Fatal("cluster opened"); return nil, "", nil })
+	if err == nil || !strings.Contains(err.Error(), "--from-console") {
+		t.Fatalf("err = %v", err)
 	}
 }

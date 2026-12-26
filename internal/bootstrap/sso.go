@@ -33,7 +33,7 @@ const (
 // portail ouvre la console ; superadmin, sa supervision. Le premier administrateur humain reçoit les deux.
 var SSORoles = []struct{ Key, DisplayName string }{
 	{"portail", "Console devzone"},
-	{"superadmin", "Supervision de la plateforme"},
+	{"superadmin", "Platform supervision"},
 }
 
 // complementTokenTriggers : déclencheurs du flux auxquels l'action est branchée.
