@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/deploy"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 )
 
 // Noms figés par le manifeste de l'agent.
@@ -67,6 +68,9 @@ type Options struct {
 	AllowBootstrap bool
 	// Wait borne l'attente du démarrage de l'agent ; 0 n'attend pas.
 	Wait time.Duration
+	// Registry : registre de l'organisation (paquet hors ligne) ; l'image de l'agent et ses installations en
+	// viennent. Vide : sources publiques.
+	Registry string
 }
 
 // ValidatePlatform exige une URL https ; le message ne reprend pas la valeur saisie.
@@ -107,6 +111,16 @@ func ReadToken(arg string, stdin io.Reader) (string, error) {
 
 // Render renvoie les objets du manifeste de l'agent, image et URL de la plateforme réglées.
 func Render(version, platform string) ([]*unstructured.Unstructured, error) {
+	return RenderFrom(version, platform, "")
+}
+
+// RenderFrom : Render, avec l'image de l'agent et ses installations tirées de registry (vide : ghcr).
+func RenderFrom(version, platform, registry string) ([]*unstructured.Unstructured, error) {
+	if registry != "" {
+		if err := bootstrap.ValidateRegistry(registry); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidateVersion(version); err != nil {
 		return nil, err
 	}
@@ -119,7 +133,7 @@ func Render(version, platform string) ([]*unstructured.Unstructured, error) {
 	}
 	for _, o := range objs {
 		if o.GetKind() == "Deployment" {
-			if err := setAgentContainer(o.Object, version, platform); err != nil {
+			if err := setAgentContainer(o.Object, version, platform, registry); err != nil {
 				return nil, err
 			}
 		}
@@ -133,7 +147,7 @@ func Run(ctx context.Context, opts Options, cluster Cluster, out io.Writer) erro
 	if opts.Token == "" {
 		return errors.New("empty registration token")
 	}
-	objs, err := Render(opts.Version, opts.Platform)
+	objs, err := RenderFrom(opts.Version, opts.Platform, opts.Registry)
 	if err != nil {
 		return err
 	}
@@ -268,7 +282,7 @@ func decode(manifest []byte) ([]*unstructured.Unstructured, error) {
 }
 
 // setAgentContainer règle l'image du conteneur de l'agent et sa variable PLATFORM_URL.
-func setAgentContainer(obj map[string]any, version, platform string) error {
+func setAgentContainer(obj map[string]any, version, platform, registry string) error {
 	containers, _, _ := unstructured.NestedSlice(obj, "spec", "template", "spec", "containers")
 	for i, c := range containers {
 		ctr, _ := c.(map[string]any)
@@ -277,6 +291,11 @@ func setAgentContainer(obj map[string]any, version, platform string) error {
 		}
 		ctr["image"] = ImageRepo + ":" + version
 		env, _ := ctr["env"].([]any)
+		if registry != "" {
+			ctr["image"] = bootstrap.MirrorImage(registry, ImageRepo+":"+version)
+			env = append(env, map[string]any{"name": "DEVZONE_REGISTRY", "value": registry})
+			ctr["env"] = env
+		}
 		for _, e := range env {
 			v, _ := e.(map[string]any)
 			if v != nil && v["name"] == "PLATFORM_URL" {
@@ -309,11 +328,11 @@ func Upgrade(ctx context.Context, opts UpgradeOptions, cluster Cluster, out io.W
 	if !found {
 		return fmt.Errorf("no agent installed on context %s: install it with devzonectl agent install", opts.Context)
 	}
-	platform, previous, err := installedAgent(current.Object)
+	platform, previous, registry, err := installedAgent(current.Object)
 	if err != nil {
 		return err
 	}
-	objs, err := Render(opts.Version, platform)
+	objs, err := RenderFrom(opts.Version, platform, registry)
 	if err != nil {
 		return err
 	}
@@ -352,8 +371,8 @@ func ref(apiVersion, kind, namespace, name string) *unstructured.Unstructured {
 	return o
 }
 
-// installedAgent lit PLATFORM_URL et la version de l'image du conteneur de l'agent en place.
-func installedAgent(obj map[string]any) (platform, version string, err error) {
+// installedAgent lit PLATFORM_URL, DEVZONE_REGISTRY et la version de l'image du conteneur de l'agent en place.
+func installedAgent(obj map[string]any) (platform, version, registry string, err error) {
 	containers, _, _ := unstructured.NestedSlice(obj, "spec", "template", "spec", "containers")
 	for _, c := range containers {
 		ctr, _ := c.(map[string]any)
@@ -369,13 +388,16 @@ func installedAgent(obj map[string]any) (platform, version string, err error) {
 			if v, _ := e.(map[string]any); v != nil && v["name"] == "PLATFORM_URL" {
 				platform, _ = v["value"].(string)
 			}
+			if v, _ := e.(map[string]any); v != nil && v["name"] == "DEVZONE_REGISTRY" {
+				registry, _ = v["value"].(string)
+			}
 		}
 		if err := ValidatePlatform(platform); err != nil {
-			return "", "", fmt.Errorf("installed agent: %w", err)
+			return "", "", "", fmt.Errorf("installed agent: %w", err)
 		}
-		return platform, version, nil
+		return platform, version, registry, nil
 	}
-	return "", "", errors.New("installed agent: container agent missing")
+	return "", "", "", errors.New("installed agent: container agent missing")
 }
 
 // waitRolledOut attend que la nouvelle version soit déployée : génération observée, réplicas à jour et disponibles.

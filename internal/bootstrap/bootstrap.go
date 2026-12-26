@@ -84,6 +84,9 @@ type Installer struct {
 	closeForward func()
 	// overrides : valeurs d'un module calculées par sa préparation (lectures du cluster), pour une installation.
 	overrides map[string]func(Request) map[string]any
+	// registry : registre de l'organisation choisi par le propriétaire du cluster (paquet hors ligne) ; vide,
+	// sources publiques. Recopié dans chaque demande, jamais lu dans une instruction.
+	registry string
 
 	mu      sync.Mutex
 	phase   string
@@ -97,6 +100,20 @@ type Installer struct {
 func NewInstaller(cluster Cluster) *Installer {
 	return &Installer{cluster: cluster, sleep: time.Sleep, zitadel: newZitadelHTTP()}
 }
+
+// SetRegistry fait installer Argo CD et les modules depuis le registre de l'organisation (paquet hors ligne).
+func (in *Installer) SetRegistry(registry string) error {
+	if registry != "" {
+		if err := ValidateRegistry(registry); err != nil {
+			return err
+		}
+	}
+	in.registry = registry
+	return nil
+}
+
+// Registry renvoie le registre de l'organisation, vide sans paquet hors ligne.
+func (in *Installer) Registry() string { return in.registry }
 
 // Start lance l'installation en arrière-plan ; ErrBusy si une installation est en cours.
 func (in *Installer) Start(ctx context.Context, req Request) error {
@@ -147,6 +164,17 @@ func ApplicationName(m Module) string {
 // (ordre du catalogue) : namespace et valeurs par défaut, préparation (secrets générés, base) et Application ;
 // l'émetteur autosigné suit cert-manager ; avec Kyverno, les politiques de priorité viennent en dernier.
 func (in *Installer) Run(ctx context.Context, req Request) error {
+	req.Registry = in.registry
+	if req.Registry != "" {
+		for _, m := range req.Modules {
+			if m.Path != "" {
+				return fmt.Errorf("module %s: git source, not available from the registry yet", m.Name)
+			}
+			if _, err := MirrorValues(m, req.Registry); err != nil {
+				return err
+			}
+		}
+	}
 	if err := in.InstallArgoCD(ctx); err != nil {
 		return err
 	}
@@ -166,6 +194,12 @@ func (in *Installer) InstallArgoCD(ctx context.Context) error {
 	objs, err := decode(argocdManifest)
 	if err != nil {
 		return fmt.Errorf("argo cd manifest: %w", err)
+	}
+	if in.registry != "" {
+		for _, o := range objs {
+			mirrorPodImages(o.Object, in.registry)
+		}
+		objs = append(objs, chartRepositorySecret(in.registry))
 	}
 	if err := in.cluster.EnsureNamespace(ctx, ArgoNamespace); err != nil {
 		return fmt.Errorf("namespace %s: %w", ArgoNamespace, err)
@@ -322,6 +356,10 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 		"chart":          m.Chart,
 		"targetRevision": m.Version,
 	}
+	// Paquet hors ligne : chart OCI du registre de l'organisation (secret chartRepositorySecret).
+	if req.Registry != "" {
+		source["repoURL"] = ChartRepository(req.Registry)
+	}
 	// Module publié en manifestes kustomize dans un dépôt git (pas de chart) : chemin et réglages kustomize.
 	if m.Path != "" {
 		source = map[string]any{"repoURL": m.RepoURL, "path": m.Path, "targetRevision": m.Version}
@@ -330,6 +368,12 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 		}
 	}
 	values := ModuleValues(m, req)
+	if req.Registry != "" && m.Path == "" {
+		// Pourquoi : Run a déjà vérifié que mirror.yaml couvre ce module à cette version.
+		if mirror, err := MirrorValues(m, req.Registry); err == nil {
+			values = MergeValues(values, mirror)
+		}
+	}
 	if len(values) > 0 {
 		source["helm"] = map[string]any{"valuesObject": values}
 	}
@@ -407,3 +451,41 @@ func ArgoCDManifest() []byte { return argocdManifest }
 
 // Operands renvoie les images que le module lance lui-même, hors de son chart (bases CloudNativePG).
 func (m Module) Operands() []string { return m.operands }
+
+// mirrorPodImages réécrit vers registry les images des conteneurs d'un objet (Deployment, StatefulSet…).
+func mirrorPodImages(obj map[string]any, registry string) {
+	spec, ok, _ := unstructured.NestedMap(obj, "spec", "template", "spec")
+	if !ok {
+		return
+	}
+	for _, key := range []string{"initContainers", "containers"} {
+		list, _ := spec[key].([]any)
+		for _, c := range list {
+			if ctr, ok := c.(map[string]any); ok {
+				if img, ok := ctr["image"].(string); ok && img != "" {
+					ctr["image"] = MirrorImage(registry, img)
+				}
+			}
+		}
+	}
+	_ = unstructured.SetNestedMap(obj, spec, "spec", "template", "spec")
+}
+
+// chartRepositorySecret déclare à Argo CD le dépôt OCI des charts du paquet (lecture anonyme du registre).
+func chartRepositorySecret(registry string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "devzone-registry-charts",
+			"namespace": ArgoNamespace,
+			"labels":    map[string]any{"argocd.argoproj.io/secret-type": "repository"},
+		},
+		"stringData": map[string]any{
+			"type":      "helm",
+			"name":      "devzone-registry-charts",
+			"url":       ChartRepository(registry),
+			"enableOCI": "true",
+		},
+	}}
+}

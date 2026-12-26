@@ -195,8 +195,27 @@ devzonectl bundle push --bundle devzone-v0.19.0.tar --registry registre.interne:
   aucun mot de passe. `--ca-file` ajoute l'autorité du registre, `--plain-http` pour un
   registre sans TLS.
 
-Étape suivante (#90) : réécriture des sources du catalogue vers ce registre à l'installation.
-Un registre zot démarré dans le cluster, pour les organisations sans registre, viendra ensuite.
+Installation depuis ce registre, sans accès à internet :
+
+```sh
+devzonectl console install --domain devzone.corp --registry registre.interne:5000/devzone
+devzonectl agent install --platform https://devzone.corp --token - --registry registre.interne:5000/devzone
+```
+
+- Argo CD, la console, l'agent et les bases PostgreSQL tirent leurs images de leur copie
+  dans le registre ; les Applications des modules suivent les charts OCI
+  `<registre>/charts` (Secret de dépôt `argocd/devzone-registry-charts`).
+- Les images de chaque chart sont réécrites par `internal/bootstrap/mirror.yaml`, généré par
+  `go run ./tools/mirror-values` à chaque changement de version (`-check` le vérifie). L'outil
+  rend chaque chart deux fois : les images obtenues depuis le registre doivent être exactement
+  les copies de celles du chart, sinon il échoue ; `bundle create` refait cette vérification.
+- Le registre est un réglage du propriétaire du cluster (option de devzonectl, variable
+  `DEVZONE_REGISTRY` de l'agent, gardée par `agent upgrade`), jamais un paramètre d'une
+  instruction signée.
+- Limites actuelles : le registre doit être lisible sans identifiants par les nœuds et par
+  Argo CD, en HTTPS reconnu par eux ; l'opérateur d'organisations (source git) n'est pas
+  encore installable depuis le registre. Un registre zot démarré dans le cluster, pour les
+  organisations sans registre, viendra ensuite.
 
 ## Format d'inventaire
 
