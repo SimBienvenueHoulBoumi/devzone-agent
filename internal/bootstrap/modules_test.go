@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -561,5 +562,17 @@ func TestTraefikCreatesTheIngressClassOfTheModules(t *testing.T) {
 	name, _, _ := unstructured.NestedString(m.Values, "ingressClass", "name")
 	if name != IngressClass || IngressClass != "traefik" {
 		t.Errorf("IngressClass created by traefik = %q, modules use %q", name, "traefik")
+	}
+}
+
+func TestDatabaseModulesDeclareThePinnedPostgreSQLImage(t *testing.T) {
+	for _, name := range []string{"zitadel", "gitlab"} {
+		m, ok := lookup(name)
+		if !ok || !slices.Contains(m.Operands(), PinnedImage("postgresql")) {
+			t.Errorf("%s operands = %v", name, m.Operands())
+		}
+	}
+	if !strings.HasPrefix(PinnedImage("postgresql"), "ghcr.io/cloudnative-pg/postgresql:") {
+		t.Errorf("postgresql = %q", PinnedImage("postgresql"))
 	}
 }
