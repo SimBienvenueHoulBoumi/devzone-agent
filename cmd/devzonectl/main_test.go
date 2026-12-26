@@ -6,12 +6,17 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bundle"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/console"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
@@ -361,5 +366,79 @@ func TestAgentUpgradeNeedsAnInstalledAgent(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"agent", "upgrade", "--version", "latest"}, nil, io.Discard, opener(&nopCluster{}, new(string))); err == nil {
 		t.Error("invalid version accepted")
+	}
+}
+
+type bundleCharts struct{}
+
+func (bundleCharts) Fetch(context.Context, string, string, string) ([]byte, string, error) {
+	return []byte("c"), "d", nil
+}
+
+type bundleRenderer struct{}
+
+func (bundleRenderer) Images([]byte, map[string]any, string, string) ([]string, error) {
+	return []string{"example.org/app:1"}, nil
+}
+
+type bundleStore struct{ copied *[]string }
+
+func (b bundleStore) Copy(_ context.Context, ref string) error {
+	*b.copied = append(*b.copied, ref)
+	return nil
+}
+
+func withBundle(t *testing.T, copied *[]string, platforms *[]v1.Platform) {
+	prev := bundleSources
+	bundleSources = func(_ string, p []v1.Platform) (bundle.ChartSource, bundle.Renderer, func() (bundle.ImageStore, error)) {
+		*platforms = p
+		return bundleCharts{}, bundleRenderer{}, func() (bundle.ImageStore, error) { return bundleStore{copied}, nil }
+	}
+	t.Cleanup(func() { bundleSources = prev })
+}
+
+func TestBundleCreateWritesTheArchive(t *testing.T) {
+	var copied []string
+	var platforms []v1.Platform
+	withBundle(t, &copied, &platforms)
+	output := filepath.Join(t.TempDir(), "devzone.tar")
+	var out strings.Builder
+	args := []string{"bundle", "create", "--output", output, "--modules", "traefik", "--agent-version", "v1.2.3", "--platform", "linux/amd64,linux/arm64"}
+	if err := run(context.Background(), args, nil, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatal(err)
+	}
+	if len(platforms) != 2 || platforms[1].Architecture != "arm64" || !slices.Contains(copied, "example.org/app:1") {
+		t.Errorf("platforms %v copied %v", platforms, copied)
+	}
+	if !strings.Contains(out.String(), "✔ bundle "+output) {
+		t.Errorf("output = %q", out.String())
+	}
+	entries, _ := os.ReadDir(filepath.Dir(output))
+	if len(entries) != 1 {
+		t.Errorf("work directory left behind: %v", entries)
+	}
+	if err := run(context.Background(), args, nil, io.Discard, nil); err == nil {
+		t.Error("existing archive overwritten")
+	}
+}
+
+func TestBundleCreateRefusesBadArguments(t *testing.T) {
+	var copied []string
+	var platforms []v1.Platform
+	withBundle(t, &copied, &platforms)
+	for _, args := range [][]string{
+		{"bundle", "create"},
+		{"bundle", "create", "--output", filepath.Join(t.TempDir(), "b.tar"), "--platform", "amd64", "--agent-version", "v1.2.3"},
+		{"bundle", "create", "--output", filepath.Join(t.TempDir(), "b.tar"), "--modules", "evil", "--agent-version", "v1.2.3"},
+	} {
+		if err := run(context.Background(), args, nil, io.Discard, nil); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+	if len(copied) != 0 {
+		t.Errorf("images copied: %v", copied)
 	}
 }

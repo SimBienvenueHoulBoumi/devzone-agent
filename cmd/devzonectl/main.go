@@ -5,19 +5,24 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"k8s.io/client-go/tools/clientcmd"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bundle"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/console"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/install"
 )
@@ -36,6 +41,9 @@ const usage = `usage:
                              [--cluster-issuer <name>] [--sso-namespace <ns>]   adopt an existing issuer or SSO
                              [--sentinel-image <ref>] [--web-image <ref>]       images other than the pinned ones
                              [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
+  devzonectl bundle create --output <file.tar> [--modules <a,b>] [--agent-version <vX.Y.Z>] [--plan]
+                            [--platform <os/arch,…>]   architectures kept (default: all)
+                            offline bundle: catalog charts and every image, at their pinned versions
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -167,6 +175,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 	if len(args) == 1 && args[0] == "version" {
 		_, err := fmt.Fprintln(out, version)
 		return err
+	}
+	if len(args) >= 2 && args[0] == "bundle" && args[1] == "create" {
+		return runBundleCreate(ctx, args[2:], out)
 	}
 	if len(args) >= 2 && args[0] == "console" && args[1] == "install" {
 		return runConsoleInstall(ctx, args[2:], out)
@@ -435,4 +446,78 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
 	}
 	return nil
+}
+
+// bundleSources : téléchargement des charts, rendu et copie des images ; remplacées dans les tests.
+var bundleSources = func(dir string, platforms []v1.Platform) (bundle.ChartSource, bundle.Renderer, func() (bundle.ImageStore, error)) {
+	return bundle.HTTPCharts{}, bundle.HelmRenderer{}, func() (bundle.ImageStore, error) {
+		l, err := bundle.NewLayout(filepath.Join(dir, bundle.ImagesDir))
+		if err != nil {
+			return nil, err
+		}
+		l.Platforms = platforms
+		return l, nil
+	}
+}
+
+// runBundleCreate construit le paquet hors ligne dans un dossier de travail voisin de --output, puis l'archive.
+func runBundleCreate(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("bundle create", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	output := fs.String("output", "", "")
+	modules := fs.String("modules", "", "")
+	agentVersion := fs.String("agent-version", version, "")
+	planOnly := fs.Bool("plan", false, "")
+	platformList := fs.String("platform", "", "")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if fs.NArg() > 0 || (*output == "" && !*planOnly) {
+		return fmt.Errorf("bundle create: --output <file.tar> is required\n%s", usage)
+	}
+	platforms, err := bundle.ParsePlatforms(*platformList)
+	if err != nil {
+		return err
+	}
+	opts := bundle.Options{Version: version, AgentVersion: *agentVersion}
+	if *modules != "" {
+		opts.Modules = strings.Split(*modules, ",")
+	}
+	if *planOnly {
+		charts, render, _ := bundleSources("", nil)
+		m, _, err := bundle.Plan(ctx, opts, charts, render)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(m, "", "  ")
+		_, err = fmt.Fprintln(out, string(raw))
+		return err
+	}
+	if _, err := os.Stat(*output); err == nil {
+		return fmt.Errorf("bundle create: %s already exists", *output)
+	}
+	target, err := filepath.Abs(*output)
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(filepath.Dir(target), ".devzone-bundle-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	charts, render, newStore := bundleSources(work, platforms)
+	store, err := newStore()
+	if err != nil {
+		return err
+	}
+	m, err := bundle.Create(ctx, work, opts, charts, render, store, out)
+	if err != nil {
+		return err
+	}
+	if err := bundle.Archive(work, target); err != nil {
+		os.Remove(target)
+		return err
+	}
+	_, err = fmt.Fprintf(out, "✔ bundle %s: %d charts, %d images (agent %s)\n", *output, len(m.Charts), len(m.Images), m.AgentVersion)
+	return err
 }

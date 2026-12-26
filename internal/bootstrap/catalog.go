@@ -37,6 +37,8 @@ type Module struct {
 	values func(req Request) map[string]any
 	// prepare applique ce que le chart attend déjà présent (namespace, secrets générés, base) ; avant l'Application.
 	prepare func(ctx context.Context, in *Installer, req Request) error
+	// operands : images lancées par le module hors de son chart (paquet hors ligne).
+	operands []string
 }
 
 // Request est une demande de bootstrap signée : modules du catalogue, domaine et émetteur de certificats.
@@ -113,7 +115,7 @@ var catalog = []Module{
 		Name: "zitadel", Platform: true, RepoURL: "https://charts.zitadel.com", Chart: "zitadel", Version: pinned("zitadel"),
 		Namespace: "zitadel", MemoryBytes: 1536 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
-		values: zitadelValues, prepare: zitadelPrepare,
+		values: zitadelValues, prepare: zitadelPrepare, operands: []string{PinnedImage("postgresql")},
 	},
 	// SSO : oauth2-proxy (chart officiel) devant les services, connexion par Zitadel ; projet, rôles, action et
 	// application OIDC créés dans Zitadel par l'agent, middlewares Traefik sso-<rôle> (sso.go).
@@ -145,7 +147,7 @@ var catalog = []Module{
 		Name: "gitlab", RepoURL: "https://bjw-s-labs.github.io/helm-charts", Chart: "app-template", Version: pinned("gitlab"),
 		Namespace: gitlabNamespace, MemoryBytes: 5 * 1024 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
-		values: gitlabValues, prepare: gitlabPrepare,
+		values: gitlabValues, prepare: gitlabPrepare, operands: []string{PinnedImage("postgresql")},
 	},
 	// Opérateur d'organisations : manifestes kustomize du dépôt public, image publiée sur ghcr au même tag ;
 	// compte Zitadel en lecture seule et son jeton créés dans le cluster (operator.go).
