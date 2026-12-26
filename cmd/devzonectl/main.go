@@ -29,6 +29,7 @@ const usage = `usage:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
                            [--version <vX.Y.Z>] [--ca-file <pem>] [--allow-bootstrap] [--wait <duration>]
                            [config repository options]
+  devzonectl agent upgrade [--version <vX.Y.Z>] [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
   devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
   devzonectl agent revoke-bootstrap [--context <ctx>] [--kubeconfig <file>]
   devzonectl console install --domain <domain> [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
@@ -176,6 +177,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 	switch args[1] {
 	case "install":
 		return runInstall(ctx, args[2:], stdin, out, open)
+	case "upgrade":
+		return runUpgrade(ctx, args[2:], out, open)
 	case "allow-bootstrap", "revoke-bootstrap":
 		return runOptIn(ctx, args[1], args[2:], out, open)
 	}
@@ -237,6 +240,30 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return nil
 	}
 	return setupArgo(ctx, *kubeconfig, *kubeCtx, repo, out)
+}
+
+// runUpgrade passe l'agent installé à une autre version, sans nouveau jeton d'enregistrement.
+func runUpgrade(ctx context.Context, args []string, out io.Writer, open clusterFactory) error {
+	fs := flag.NewFlagSet("agent upgrade", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	kubeCtx := fs.String("context", "", "")
+	kubeconfig := fs.String("kubeconfig", "", "")
+	agentVersion := fs.String("version", version, "")
+	wait := fs.Duration("wait", 5*time.Minute, "")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("agent upgrade: unexpected argument\n%s", usage)
+	}
+	if err := install.ValidateVersion(*agentVersion); err != nil {
+		return err
+	}
+	cluster, name, err := open(*kubeconfig, *kubeCtx)
+	if err != nil {
+		return fmt.Errorf("kubeconfig: %w", err)
+	}
+	return install.Upgrade(ctx, install.UpgradeOptions{Context: name, Version: *agentVersion, Wait: *wait}, cluster, out)
 }
 
 func runOptIn(ctx context.Context, command string, args []string, out io.Writer, open clusterFactory) error {

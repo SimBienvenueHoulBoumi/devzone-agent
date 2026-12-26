@@ -268,6 +268,17 @@ devzonectl agent install --platform https://devzone.example --token <jeton>
   tout de suite** : c'est lui qui installe ensuite chaque service.
 - `--wait 2m` : attend le démarrage de l'agent (`0s` n'attend pas).
 
+Mise à jour d'un agent installé, sans nouveau jeton :
+
+```sh
+devzonectl agent upgrade --version v0.18.0
+```
+
+L'URL de la plateforme est relue dans le déploiement en place ; le jeton et l'autorité
+locale ne sont pas touchés, l'opt-in au socle est gardé s'il est donné. La commande
+attend le déploiement de la nouvelle version (`--wait 5m`, `0s` n'attend pas) ;
+l'agent se reconnecte seul à la plateforme.
+
 Dépôt de configuration (demandé par l'onboarding, exige l'opt-in) : Argo CD le suit
 par une Application racine `devzone-config` (app of apps, répertoire parcouru
 récursivement, synchronisation automatique avec `prune` et `selfHeal`).

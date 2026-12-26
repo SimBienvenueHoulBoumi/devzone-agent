@@ -50,6 +50,8 @@ type Cluster interface {
 	UpsertConfigMapKey(ctx context.Context, namespace, name, key, value string) error
 	// DeploymentReady indique si le Deployment a au moins un réplica disponible.
 	DeploymentReady(ctx context.Context, namespace, name string) (bool, error)
+	// Get lit l'objet désigné par obj (apiVersion, kind, namespace, nom) ; found est faux s'il n'existe pas.
+	Get(ctx context.Context, obj *unstructured.Unstructured) (current *unstructured.Unstructured, found bool, err error)
 }
 
 // Options décrit une installation. Token n'est jamais affiché.
@@ -286,4 +288,124 @@ func setAgentContainer(obj map[string]any, version, platform string) error {
 		return errors.New("embedded manifest: PLATFORM_URL missing from the agent container")
 	}
 	return errors.New("embedded manifest: agent container missing")
+}
+
+// UpgradeOptions décrit une mise à jour d'un agent déjà installé.
+type UpgradeOptions struct {
+	Context string
+	Version string
+	// Wait borne l'attente du déploiement de la nouvelle version ; 0 n'attend pas.
+	Wait time.Duration
+}
+
+// Upgrade passe l'agent installé à opts.Version sans nouvel enregistrement : l'URL de la plateforme est relue
+// dans le déploiement en place ; le Secret du jeton et la ConfigMap de l'autorité ne sont pas touchés. L'accord
+// au bootstrap n'est réappliqué que s'il est déjà donné (ses droits peuvent changer d'une version à l'autre).
+func Upgrade(ctx context.Context, opts UpgradeOptions, cluster Cluster, out io.Writer) error {
+	current, found, err := cluster.Get(ctx, ref("apps/v1", "Deployment", Namespace, DeploymentName))
+	if err != nil {
+		return fmt.Errorf("deployment %s/%s: %w", Namespace, DeploymentName, err)
+	}
+	if !found {
+		return fmt.Errorf("no agent installed on context %s: install it with devzonectl agent install", opts.Context)
+	}
+	platform, previous, err := installedAgent(current.Object)
+	if err != nil {
+		return err
+	}
+	objs, err := Render(opts.Version, platform)
+	if err != nil {
+		return err
+	}
+	step(out, "context %s: agent %s -> %s (platform %s)", opts.Context, previous, opts.Version, platform)
+	for _, o := range objs {
+		if err := cluster.Apply(ctx, o); err != nil {
+			return fmt.Errorf("apply %s %s: %w", o.GetKind(), o.GetName(), err)
+		}
+	}
+	step(out, "agent %s manifest applied", opts.Version)
+	_, allowed, err := cluster.Get(ctx, ref("rbac.authorization.k8s.io/v1", "RoleBinding", Namespace, bootstrapBinding))
+	if err != nil {
+		return fmt.Errorf("bootstrap opt-in: %w", err)
+	}
+	if allowed {
+		if err := applyAll(ctx, cluster, deploy.Installer); err != nil {
+			return fmt.Errorf("bootstrap opt-in: %w", err)
+		}
+		step(out, "base bootstrap opt-in kept")
+	}
+	if opts.Wait <= 0 {
+		return nil
+	}
+	return waitRolledOut(ctx, cluster, opts.Wait, out)
+}
+
+// bootstrapBinding : RoleBinding de l'accord au bootstrap (deploy/devzone-installer.yaml), signe qu'il est donné.
+const bootstrapBinding = "devzone-agent-bootstrap"
+
+func ref(apiVersion, kind, namespace, name string) *unstructured.Unstructured {
+	o := &unstructured.Unstructured{}
+	o.SetAPIVersion(apiVersion)
+	o.SetKind(kind)
+	o.SetNamespace(namespace)
+	o.SetName(name)
+	return o
+}
+
+// installedAgent lit PLATFORM_URL et la version de l'image du conteneur de l'agent en place.
+func installedAgent(obj map[string]any) (platform, version string, err error) {
+	containers, _, _ := unstructured.NestedSlice(obj, "spec", "template", "spec", "containers")
+	for _, c := range containers {
+		ctr, _ := c.(map[string]any)
+		if ctr == nil || ctr["name"] != agentContainer {
+			continue
+		}
+		image, _ := ctr["image"].(string)
+		if i := strings.LastIndex(image, ":"); i >= 0 {
+			version = image[i+1:]
+		}
+		env, _ := ctr["env"].([]any)
+		for _, e := range env {
+			if v, _ := e.(map[string]any); v != nil && v["name"] == "PLATFORM_URL" {
+				platform, _ = v["value"].(string)
+			}
+		}
+		if err := ValidatePlatform(platform); err != nil {
+			return "", "", fmt.Errorf("installed agent: %w", err)
+		}
+		return platform, version, nil
+	}
+	return "", "", errors.New("installed agent: container agent missing")
+}
+
+// waitRolledOut attend que la nouvelle version soit déployée : génération observée, réplicas à jour et disponibles.
+func waitRolledOut(ctx context.Context, cluster Cluster, timeout time.Duration, out io.Writer) error {
+	step(out, "waiting for the new version to roll out (at most %s)", timeout)
+	deadline := time.Now().Add(timeout)
+	for {
+		d, found, err := cluster.Get(ctx, ref("apps/v1", "Deployment", Namespace, DeploymentName))
+		if err == nil && found && rolledOut(d.Object) {
+			step(out, "agent upgraded: it reconnects to the platform by itself")
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("agent not rolled out after %s: kubectl -n %s rollout status deployment %s", timeout, Namespace, DeploymentName)
+		}
+		if err := sleep(ctx, pollInterval); err != nil {
+			return err
+		}
+	}
+}
+
+func rolledOut(obj map[string]any) bool {
+	gen, _, _ := unstructured.NestedInt64(obj, "metadata", "generation")
+	observed, _, _ := unstructured.NestedInt64(obj, "status", "observedGeneration")
+	want, found, _ := unstructured.NestedInt64(obj, "spec", "replicas")
+	if !found {
+		want = 1
+	}
+	updated, _, _ := unstructured.NestedInt64(obj, "status", "updatedReplicas")
+	available, _, _ := unstructured.NestedInt64(obj, "status", "availableReplicas")
+	total, _, _ := unstructured.NestedInt64(obj, "status", "replicas")
+	return observed >= gen && updated >= want && available >= want && total == updated
 }
