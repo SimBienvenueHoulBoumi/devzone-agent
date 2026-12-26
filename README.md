@@ -178,8 +178,25 @@ devzonectl bundle create --output devzone-v0.19.0.tar --platform linux/amd64,lin
   digest restent entières) ; `--agent-version` : agent embarqué (défaut : version de devzonectl).
 - L'opérateur d'organisations (source git) n'est pas encore embarqué : il est signalé.
 
-Étapes suivantes (#90) : chargement du paquet dans un registre zot du cluster
-(`console install --bundle`), puis réécriture des sources du catalogue vers ce registre.
+Chargement dans le registre interne de l'organisation (Harbor, Nexus, GitLab…), depuis une
+machine qui le joint :
+
+```sh
+docker login registre.interne:5000
+devzonectl bundle push --bundle devzone-v0.19.0.tar --registry registre.interne:5000/devzone
+```
+
+- `SHA256SUMS` est vérifié avant tout envoi ; l'archive est déballée sans chemin absolu, `..`
+  ni lien. Une image annoncée par `bundle.json` mais absente du dossier OCI arrête l'envoi.
+- Images : `<registre>/<hôte d'origine>/<chemin>`, tags et digests gardés (par exemple
+  `registre.interne:5000/devzone/quay.io/argoproj/argocd:v3.6.6`).
+- Charts : artefacts OCI Helm `oci://<registre>/charts/<nom>:<version>`.
+- Identifiants : ceux de `docker login` (aides de connexion comprises) ; devzonectl ne lit
+  aucun mot de passe. `--ca-file` ajoute l'autorité du registre, `--plain-http` pour un
+  registre sans TLS.
+
+Étape suivante (#90) : réécriture des sources du catalogue vers ce registre à l'installation.
+Un registre zot démarré dans le cluster, pour les organisations sans registre, viendra ensuite.
 
 ## Format d'inventaire
 
