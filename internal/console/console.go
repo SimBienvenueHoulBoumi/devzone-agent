@@ -154,6 +154,18 @@ func Objects(o Options) ([]*unstructured.Unstructured, error) {
 	return out, nil
 }
 
+// CAConfigMap et caKey : autorité privée montée dans la console (/etc/devzone-ca), même clé que le poste
+// devzone (rôle sentinel d'infra-ansible).
+const (
+	CAConfigMap = "devzone-ca"
+	caKey       = "devzone-ca.crt"
+	// caWait borne l'attente de l'autorité autosignée, émise par cert-manager pendant l'installation du socle.
+	caWait = 2 * time.Minute
+)
+
+// CAKey : nom du fichier de l'autorité dans /etc/devzone-ca (gabarit).
+func (Options) CAKey() string { return caKey }
+
 // Cluster : ce dont l'installation a besoin (bootstrap.Kube avec les droits du kubeconfig).
 type Cluster interface {
 	Apply(ctx context.Context, obj *unstructured.Unstructured) error
@@ -176,12 +188,51 @@ func Install(ctx context.Context, c Cluster, o Options, wait time.Duration) erro
 	if err := ensureSecrets(ctx, c, o.Namespace); err != nil {
 		return err
 	}
+	// Avant les déploiements : la console publie son autorité aux agents dès son démarrage.
+	if err := applyCA(ctx, c, o); err != nil {
+		return err
+	}
 	for _, obj := range objs[1:] {
 		if err := c.Apply(ctx, obj); err != nil {
 			return fmt.Errorf("apply %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}
 	return waitDeployments(ctx, c, o.Namespace, wait)
+}
+
+// applyCA donne à la console l'autorité autosignée de devzone (Secret devzone-ca de cert-manager). Avec un
+// ClusterIssuer adopté, rien : son autorité est fournie par qui l'a créé (ConfigMap devzone-ca, ex. infra-ansible),
+// ou c'est une autorité publique que les agents connaissent déjà.
+func applyCA(ctx context.Context, c Cluster, o Options) error {
+	if o.Issuer != bootstrap.SelfSignedIssuer {
+		return nil
+	}
+	deadline := time.Now().Add(caWait)
+	for {
+		data, found, err := c.GetSecret(ctx, "cert-manager", bootstrap.SelfSignedCASecret)
+		if err != nil {
+			return fmt.Errorf("secret cert-manager/%s: %w", bootstrap.SelfSignedCASecret, err)
+		}
+		pem := data["ca.crt"]
+		if pem == "" {
+			pem = data["tls.crt"]
+		}
+		if found && pem != "" {
+			return c.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]any{"name": CAConfigMap, "namespace": o.Namespace},
+				"data":     map[string]any{caKey: pem},
+			}})
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("certificate authority cert-manager/%s not issued after %s", bootstrap.SelfSignedCASecret, caWait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(readyPoll):
+		}
+	}
 }
 
 // ensureSecrets crée le jeton des sondes et la clé de signature s'ils manquent, et le secret des réglages vide.

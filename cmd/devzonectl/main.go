@@ -32,7 +32,7 @@ var version = "dev"
 
 const usage = `usage:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
-                           [--version <vX.Y.Z>] [--ca-file <pem>] [--allow-bootstrap] [--wait <duration>]
+                           [--version <vX.Y.Z>] [--ca-file <pem> | --ca-sha256 <fingerprint>] [--allow-bootstrap] [--wait <duration>]
                            [--registry <host[:port]/path>]   agent and its installations from the offline bundle
                            [config repository options]
   devzonectl agent upgrade [--version <vX.Y.Z>] [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
@@ -212,6 +212,8 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	kubeconfig := fs.String("kubeconfig", "", "")
 	agentVersion := fs.String("version", version, "")
 	caFile := fs.String("ca-file", "", "")
+	// Empreinte de l'autorité de la plateforme donnée par la console : l'autorité est téléchargée et vérifiée.
+	caPin := fs.String("ca-sha256", "", "")
 	allow := fs.Bool("allow-bootstrap", false, "")
 	registry := fs.String("registry", "", "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
@@ -239,11 +241,20 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if err != nil {
 		return err
 	}
+	if *caFile != "" && *caPin != "" {
+		return errors.New("--ca-file and --ca-sha256 are exclusive")
+	}
 	var ca []byte
 	if *caFile != "" {
 		if ca, err = os.ReadFile(*caFile); err != nil {
 			return fmt.Errorf("local certificate authority: %w", err)
 		}
+	}
+	if *caPin != "" {
+		if ca, err = fetchCA(ctx, *platform, *caPin); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "✔ platform certificate authority checked (sha256 %s)\n", shortPin(*caPin))
 	}
 	cluster, name, err := open(*kubeconfig, *kubeCtx)
 	if err != nil {
@@ -259,6 +270,17 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 		return nil
 	}
 	return setupArgo(ctx, *kubeconfig, *kubeCtx, repo, out)
+}
+
+// fetchCA : téléchargement de l'autorité épinglée, remplacé dans les tests.
+var fetchCA = install.FetchPinnedCA
+
+func shortPin(pin string) string {
+	p, err := install.NormalizePin(pin)
+	if err != nil || len(p) < 12 {
+		return pin
+	}
+	return p[:12] + "…"
 }
 
 // runUpgrade passe l'agent installé à une autre version, sans nouveau jeton d'enregistrement.

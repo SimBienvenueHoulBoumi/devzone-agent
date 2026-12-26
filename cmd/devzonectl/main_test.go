@@ -23,7 +23,11 @@ import (
 )
 
 // nopCluster accepts everything and is always ready.
-type nopCluster struct{ applied int }
+type nopCluster struct {
+	applied int
+	// ca : autorité écrite dans la ConfigMap de l'agent.
+	ca string
+}
 
 func (n *nopCluster) Apply(context.Context, *unstructured.Unstructured) error {
 	n.applied++
@@ -33,7 +37,8 @@ func (n *nopCluster) Delete(context.Context, *unstructured.Unstructured) error {
 func (n *nopCluster) UpsertSecretKey(context.Context, string, string, string, []byte) error {
 	return nil
 }
-func (n *nopCluster) UpsertConfigMapKey(context.Context, string, string, string, string) error {
+func (n *nopCluster) UpsertConfigMapKey(_ context.Context, _, _, _, value string) error {
+	n.ca = value
 	return nil
 }
 func (n *nopCluster) DeploymentReady(context.Context, string, string) (bool, error) { return true, nil }
@@ -225,7 +230,11 @@ func (f *fakeConsole) Apply(_ context.Context, o *unstructured.Unstructured) err
 	f.steps = append(f.steps, "apply "+o.GetKind())
 	return nil
 }
-func (f *fakeConsole) GetSecret(context.Context, string, string) (map[string]string, bool, error) {
+func (f *fakeConsole) GetSecret(_ context.Context, ns, name string) (map[string]string, bool, error) {
+	// Autorité autosignée déjà émise par cert-manager, comme après l'installation du socle.
+	if ns == "cert-manager" && name == bootstrap.SelfSignedCASecret {
+		return map[string]string{"ca.crt": "CA PEM"}, true, nil
+	}
 	return nil, false, nil
 }
 func (f *fakeConsole) CreateSecret(context.Context, *unstructured.Unstructured) error { return nil }
@@ -507,5 +516,35 @@ func TestConsoleInstallFromTheRegistry(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"console", "install", "--domain", "acme.example", "--registry", "https://evil"}, nil, io.Discard, nil); err == nil {
 		t.Error("invalid registry accepted")
+	}
+}
+
+func TestInstallTrustsTheCAPinnedByTheConsole(t *testing.T) {
+	prev := fetchCA
+	t.Cleanup(func() { fetchCA = prev })
+	var gotPlatform, gotPin string
+	fetchCA = func(_ context.Context, platform, pin string) ([]byte, error) {
+		gotPlatform, gotPin = platform, pin
+		return []byte("PINNED CA"), nil
+	}
+	c := &nopCluster{}
+	var ctxName string
+	var out bytes.Buffer
+	pin := strings.Repeat("ab", 32)
+	args := []string{"agent", "install", "--platform", "https://devzone.example", "--token", "t", "--version", "v1.0.0", "--wait", "0s", "--ca-sha256", pin}
+	if err := run(context.Background(), args, nil, &out, opener(c, &ctxName)); err != nil {
+		t.Fatal(err)
+	}
+	if gotPlatform != "https://devzone.example" || gotPin != pin || c.ca != "PINNED CA" || !strings.Contains(out.String(), "authority checked") {
+		t.Errorf("platform %q pin %q ca %q out %s", gotPlatform, gotPin, c.ca, out.String())
+	}
+	fetchCA = func(context.Context, string, string) ([]byte, error) { return nil, errors.New("does not match") }
+	c = &nopCluster{}
+	if err := run(context.Background(), args, nil, io.Discard, opener(c, &ctxName)); err == nil || c.applied != 0 {
+		t.Errorf("mismatch: err %v, applied %d", err, c.applied)
+	}
+	both := append(args, "--ca-file", "x.pem")
+	if err := run(context.Background(), both, nil, io.Discard, opener(c, &ctxName)); err == nil {
+		t.Error("--ca-file with --ca-sha256 accepted")
 	}
 }
