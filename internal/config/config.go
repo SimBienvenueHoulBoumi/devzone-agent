@@ -41,14 +41,14 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.SecretName = defaultSecretName
 	}
 	if cfg.PlatformURL == "" {
-		return Config{}, errors.New("PLATFORM_URL est requis")
+		return Config{}, errors.New("PLATFORM_URL is required")
 	}
 	u, err := url.Parse(cfg.PlatformURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Config{}, errors.New("PLATFORM_URL doit être une URL http(s) absolue")
+		return Config{}, errors.New("PLATFORM_URL must be an absolute http(s) URL")
 	}
 	if cfg.PodNamespace == "" {
-		return Config{}, errors.New("POD_NAMESPACE est requis (downward API)")
+		return Config{}, errors.New("POD_NAMESPACE is required (downward API)")
 	}
 	return cfg, nil
 }

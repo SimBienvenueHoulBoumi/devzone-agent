@@ -47,7 +47,7 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	list, err := c.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("liste des nœuds : %w", err)
+		return Snapshot{}, fmt.Errorf("list nodes: %w", err)
 	}
 	nodes := make([]Node, 0, len(list.Items))
 	for _, n := range list.Items {
