@@ -117,9 +117,18 @@ func Plan(ctx context.Context, opts Options, charts ChartSource, render Renderer
 		if err != nil {
 			return Manifest{}, nil, fmt.Errorf("chart %s: %w", mod.Name, err)
 		}
-		found, err := render.Images(archive, bootstrap.ModuleValues(mod, req), bootstrap.ApplicationName(mod), mod.Namespace)
+		values := bootstrap.ModuleValues(mod, req)
+		found, err := render.Images(archive, values, bootstrap.ApplicationName(mod), mod.Namespace)
 		if err != nil {
 			return Manifest{}, nil, fmt.Errorf("render %s: %w", mod.Name, err)
+		}
+		// Pourquoi : installé depuis le registre, le chart ne doit tirer que les copies rangées par ce paquet.
+		mirror, err := bootstrap.MirrorValues(mod, MirrorPlaceholder)
+		if err != nil {
+			return Manifest{}, nil, err
+		}
+		if err := CheckMirrored(render, archive, values, mirror, bootstrap.ApplicationName(mod), mod.Namespace); err != nil {
+			return Manifest{}, nil, fmt.Errorf("module %s from the registry: %w (go run ./tools/mirror-values)", mod.Name, err)
 		}
 		found = append(found, mod.Operands()...)
 		c := Chart{Module: mod.Name, Repo: mod.RepoURL, Name: mod.Chart, Version: mod.Version, Digest: digest,

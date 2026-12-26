@@ -5,33 +5,15 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 )
 
 // imageArgRe : image passée en argument d'un conteneur (--prometheus-config-reloader=quay.io/...:v1).
 var imageArgRe = regexp.MustCompile(`^--[a-z0-9-]*(image|reloader)[a-z0-9-]*=([a-z0-9.-]+(:[0-9]+)?/[^\s=]+[:@][^\s=]+)$`)
 
-// Canonical complète une référence courte comme le fait le runtime : docker.io, library/, :latest.
-func Canonical(ref string) string {
-	ref = strings.TrimSpace(ref)
-	name, suffix := ref, ""
-	if i := strings.Index(ref, "@"); i >= 0 {
-		name, suffix = ref[:i], ref[i:]
-	} else if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		name, suffix = ref[:i], ref[i:]
-	}
-	if suffix == "" {
-		suffix = ":latest"
-	}
-	first, _, found := strings.Cut(name, "/")
-	if !found || (!strings.ContainsAny(first, ".:") && first != "localhost") {
-		name = "docker.io/" + name
-	}
-	// Images officielles de Docker Hub : docker.io/traefik et traefik désignent docker.io/library/traefik.
-	if rest, ok := strings.CutPrefix(name, "docker.io/"); ok && !strings.Contains(rest, "/") {
-		name = "docker.io/library/" + rest
-	}
-	return name + suffix
-}
+// Canonical complète une référence courte comme le fait le runtime (bootstrap.Canonical).
+func Canonical(ref string) string { return bootstrap.Canonical(ref) }
 
 // ManifestImages renvoie les images d'un flux YAML multi-documents : champs image (conteneurs, ressources
 // personnalisées comme Prometheus) et images passées en argument d'un conteneur.

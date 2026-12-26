@@ -21,6 +21,8 @@ type Config struct {
 	CAFile            string
 	SecretName        string
 	PodNamespace      string
+	// Registry : registre de l'organisation où le paquet hors ligne est chargé (DEVZONE_REGISTRY), vide sinon.
+	Registry string
 }
 
 // Load construit la configuration à partir de getenv (os.Getenv en production).
@@ -33,6 +35,7 @@ func Load(getenv func(string) string) (Config, error) {
 		CAFile:            strings.TrimSpace(getenv("CA_FILE")),
 		SecretName:        strings.TrimSpace(getenv("SECRET_NAME")),
 		PodNamespace:      strings.TrimSpace(getenv("POD_NAMESPACE")),
+		Registry:          strings.TrimSpace(getenv("DEVZONE_REGISTRY")),
 	}
 	if cfg.SecretName == "" {
 		cfg.SecretName = defaultSecretName

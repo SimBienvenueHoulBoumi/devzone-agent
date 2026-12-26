@@ -1,0 +1,281 @@
+# Généré par go run ./tools/mirror-values : ne pas modifier à la main.
+# Valeurs qui font tirer aux charts toutes leurs images du registre de l'organisation (devzone.mirror.invalid).
+cert-manager:
+  values:
+    imageRegistry: devzone.mirror.invalid/quay.io
+  version: v1.21.3
+cloudnative-pg:
+  values:
+    image:
+      repository: devzone.mirror.invalid/ghcr.io/cloudnative-pg/cloudnative-pg
+  version: 0.30.0
+gitlab:
+  values:
+    controllers:
+      gitlab:
+        containers:
+          gitlab:
+            image:
+              repository: devzone.mirror.invalid/docker.io/gitlab/gitlab-ce
+  version: 5.4.0
+harbor:
+  values:
+    core:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/harbor-core
+    database:
+      internal:
+        image:
+          repository: devzone.mirror.invalid/docker.io/goharbor/harbor-db
+    exporter:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/harbor-exporter
+    jobservice:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/harbor-jobservice
+    nginx:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/nginx-photon
+    portal:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/harbor-portal
+    redis:
+      internal:
+        image:
+          repository: devzone.mirror.invalid/docker.io/goharbor/valkey-photon
+    registry:
+      controller:
+        image:
+          repository: devzone.mirror.invalid/docker.io/goharbor/harbor-registryctl
+      registry:
+        image:
+          repository: devzone.mirror.invalid/docker.io/goharbor/registry-photon
+    trivy:
+      image:
+        repository: devzone.mirror.invalid/docker.io/goharbor/trivy-adapter-photon
+  version: 1.20.0
+kyverno:
+  values:
+    admissionController:
+      container:
+        image:
+          registry: devzone.mirror.invalid/reg.kyverno.io
+          repository: kyverno/kyverno
+      initContainer:
+        image:
+          registry: devzone.mirror.invalid/reg.kyverno.io
+          repository: kyverno/kyvernopre
+    backgroundController:
+      image:
+        registry: devzone.mirror.invalid/reg.kyverno.io
+        repository: kyverno/background-controller
+    cleanupController:
+      image:
+        registry: devzone.mirror.invalid/reg.kyverno.io
+        repository: kyverno/cleanup-controller
+    crds:
+      migration:
+        image:
+          registry: devzone.mirror.invalid/reg.kyverno.io
+          repository: kyverno/kyverno-cli
+    reports-server:
+      apiServicesManagement:
+        image:
+          registry: devzone.mirror.invalid/registry.k8s.io
+          repository: kubectl
+      image:
+        registry: devzone.mirror.invalid/ghcr.io
+        repository: kyverno/reports-server
+      postgresql:
+        image:
+          registry: devzone.mirror.invalid/docker.io
+          repository: bitnamilegacy/postgresql
+        metrics:
+          image:
+            registry: devzone.mirror.invalid/docker.io
+            repository: bitnami/postgres-exporter
+        volumePermissions:
+          image:
+            registry: devzone.mirror.invalid/docker.io
+            repository: bitnami/os-shell
+    reportsController:
+      image:
+        registry: devzone.mirror.invalid/reg.kyverno.io
+        repository: kyverno/reports-controller
+    test:
+      image:
+        registry: devzone.mirror.invalid/ghcr.io
+        repository: kyverno/readiness-checker
+    upgrade:
+      legacyPolicyCheck:
+        image:
+          registry: devzone.mirror.invalid/reg.kyverno.io
+          repository: kyverno/kyverno-cli
+    webhooksCleanup:
+      image:
+        registry: devzone.mirror.invalid/ghcr.io
+        repository: kyverno/readiness-checker
+  version: 3.10.0
+monitoring:
+  values:
+    alertmanager:
+      alertmanagerSpec:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: prometheus/alertmanager
+    crds:
+      upgradeJob:
+        image:
+          busybox:
+            registry: devzone.mirror.invalid/docker.io
+            repository: library/busybox
+          kubectl:
+            registry: devzone.mirror.invalid/registry.k8s.io
+            repository: kubectl
+    grafana:
+      downloadDashboardsImage:
+        registry: devzone.mirror.invalid/docker.io
+        repository: curlimages/curl
+      image:
+        registry: devzone.mirror.invalid/docker.io
+        repository: grafana/grafana
+      imageRenderer:
+        image:
+          registry: devzone.mirror.invalid/docker.io
+          repository: grafana/grafana-image-renderer
+      initChownData:
+        image:
+          registry: devzone.mirror.invalid/docker.io
+          repository: library/busybox
+      sidecar:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: kiwigrid/k8s-sidecar
+      testFramework:
+        image:
+          registry: devzone.mirror.invalid/docker.io
+          repository: bats/bats
+    kube-state-metrics:
+      image:
+        registry: devzone.mirror.invalid/registry.k8s.io
+        repository: kube-state-metrics/kube-state-metrics
+      kubeRBACProxy:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: brancz/kube-rbac-proxy
+    prometheus:
+      prometheusSpec:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: prometheus/prometheus
+    prometheus-node-exporter:
+      image:
+        registry: devzone.mirror.invalid/quay.io
+        repository: prometheus/node-exporter
+      kubeRBACProxy:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: brancz/kube-rbac-proxy
+      permissionInitContainer:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: prometheus/busybox
+    prometheus-windows-exporter:
+      image:
+        registry: devzone.mirror.invalid/ghcr.io
+        repository: prometheus-community/windows-exporter
+    prometheusOperator:
+      admissionWebhooks:
+        deployment:
+          image:
+            registry: devzone.mirror.invalid/quay.io
+            repository: prometheus-operator/admission-webhook
+        patch:
+          image:
+            registry: devzone.mirror.invalid/ghcr.io
+            repository: jkroepke/kube-webhook-certgen
+      image:
+        registry: devzone.mirror.invalid/quay.io
+        repository: prometheus-operator/prometheus-operator
+      prometheusConfigReloader:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: prometheus-operator/prometheus-config-reloader
+      thanosImage:
+        registry: devzone.mirror.invalid/quay.io
+        repository: thanos/thanos
+    thanosRuler:
+      thanosRulerSpec:
+        image:
+          registry: devzone.mirror.invalid/quay.io
+          repository: thanos/thanos
+  version: 96.9.5
+nexus:
+  values:
+    bashImage:
+      repository: devzone.mirror.invalid/cgr.dev/chainguard/bash
+    config:
+      job:
+        image:
+          repository: devzone.mirror.invalid/docker.io/alpine/k8s
+    image:
+      repository: devzone.mirror.invalid/docker.io/sonatype/nexus3
+    jdkImage:
+      repository: devzone.mirror.invalid/docker.io/library/eclipse-temurin
+  version: 5.28.0
+sso:
+  values:
+    image:
+      registry: devzone.mirror.invalid/quay.io
+      repository: oauth2-proxy/oauth2-proxy
+    initContainers:
+      waitForRedis:
+        image:
+          repository: devzone.mirror.invalid/docker.io/library/alpine
+    redis-ha:
+      configmapTest:
+        image:
+          repository: devzone.mirror.invalid/docker.io/koalaman/shellcheck
+      haproxy:
+        image:
+          repository: devzone.mirror.invalid/public.ecr.aws/docker/library/haproxy
+      image:
+        repository: devzone.mirror.invalid/public.ecr.aws/docker/library/redis
+      sysctlImage:
+        registry: devzone.mirror.invalid/public.ecr.aws
+        repository: docker/library/busybox
+  version: 10.7.4
+traefik:
+  values:
+    image:
+      registry: devzone.mirror.invalid/docker.io
+      repository: library/traefik
+  version: 43.2.0
+zitadel:
+  values:
+    image:
+      repository: devzone.mirror.invalid/ghcr.io/zitadel/zitadel
+    imageRegistry: devzone.mirror.invalid/docker.io
+    login:
+      image:
+        repository: devzone.mirror.invalid/ghcr.io/zitadel/zitadel-login
+    postgresql:
+      image:
+        registry: devzone.mirror.invalid/registry-1.docker.io
+        repository: bitnami/postgresql
+      metrics:
+        image:
+          registry: devzone.mirror.invalid/registry-1.docker.io
+          repository: bitnami/postgres-exporter
+      volumePermissions:
+        image:
+          registry: devzone.mirror.invalid/registry-1.docker.io
+          repository: bitnami/os-shell
+    tools:
+      kubectl:
+        image:
+          repository: alpine/k8s
+      wait4x:
+        image:
+          repository: wait4x/wait4x
+  version: 10.5.0

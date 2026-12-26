@@ -106,7 +106,26 @@ func (f *fakeCharts) Fetch(_ context.Context, _, name, version string) ([]byte, 
 type fakeRenderer struct{}
 
 func (fakeRenderer) Images(archive []byte, values map[string]any, release, _ string) ([]string, error) {
-	return []string{"example.org/" + strings.TrimPrefix(string(archive), "chart ") + ":1"}, nil
+	img := "example.org/" + strings.TrimPrefix(string(archive), "chart ") + ":1"
+	if mirrored(values) {
+		img = Mirror(MirrorPlaceholder, img)
+	}
+	return []string{img}, nil
+}
+
+// mirrored : les valeurs contiennent celles de mirror.yaml (registre fictif).
+func mirrored(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for _, x := range t {
+			if mirrored(x) {
+				return true
+			}
+		}
+	case string:
+		return strings.HasPrefix(t, MirrorPlaceholder)
+	}
+	return false
 }
 
 type fakeStore struct{ copied []string }
