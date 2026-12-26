@@ -8,6 +8,8 @@ package install
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -141,6 +143,18 @@ func RenderFrom(version, platform, registry string) ([]*unstructured.Unstructure
 	return objs, nil
 }
 
+// DigestAnnotation : empreinte du jeton et de l'autorité de l'installation, sur le modèle de pod de l'agent.
+const DigestAnnotation = "devzone.internal/install-digest"
+
+// installDigest : empreinte SHA-256 tronquée (jamais le jeton lui-même) du jeton et de l'autorité.
+func installDigest(token string, ca []byte) string {
+	h := sha256.New()
+	h.Write([]byte(token))
+	h.Write([]byte{0})
+	h.Write(ca)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 // Run installe l'agent : namespace, Secret (jeton) et ConfigMap (autorité locale), reste du manifeste,
 // opt-in éventuel, puis attente du démarrage. Chaque étape est rapportée sur out.
 func Run(ctx context.Context, opts Options, cluster Cluster, out io.Writer) error {
@@ -150,6 +164,16 @@ func Run(ctx context.Context, opts Options, cluster Cluster, out io.Writer) erro
 	objs, err := RenderFrom(opts.Version, opts.Platform, opts.Registry)
 	if err != nil {
 		return err
+	}
+	// Pourquoi : l'agent ne lit son jeton et son autorité qu'au démarrage ; une réinstallation avec d'autres
+	// valeurs doit le redémarrer, une réinstallation identique non.
+	for _, o := range objs {
+		if o.GetKind() == "Deployment" {
+			if err := unstructured.SetNestedField(o.Object, installDigest(opts.Token, opts.CA),
+				"spec", "template", "metadata", "annotations", DigestAnnotation); err != nil {
+				return err
+			}
+		}
 	}
 	step(out, "context %s", opts.Context)
 	for _, o := range objs {

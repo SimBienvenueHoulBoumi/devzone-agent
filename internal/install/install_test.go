@@ -22,6 +22,8 @@ type fakeCluster struct {
 	failApply string
 	// objects : objets lus par Get, par kind/nom.
 	objects map[string]*unstructured.Unstructured
+	// applied : objets appliqués, dans l'ordre.
+	applied []*unstructured.Unstructured
 }
 
 func newFake() *fakeCluster {
@@ -33,6 +35,7 @@ func (f *fakeCluster) Apply(_ context.Context, o *unstructured.Unstructured) err
 		return errors.New("boom")
 	}
 	f.steps = append(f.steps, "apply "+o.GetKind()+"/"+o.GetName())
+	f.applied = append(f.applied, o)
 	return nil
 }
 
@@ -324,5 +327,33 @@ func TestInstallFromTheRegistryAndUpgradeKeepsIt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "v0.2.0 -> v0.3.0") {
 		t.Errorf("output = %q", out.String())
+	}
+}
+
+func TestReinstallRestartsTheAgentOnlyWithOtherValues(t *testing.T) {
+	digest := func(token string, ca []byte) string {
+		f := newFake()
+		opts := Options{Context: "lab", Platform: "https://devzone.example", Version: "v1.0.0", Token: token, CA: ca}
+		if err := Run(context.Background(), opts, f, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range f.applied {
+			if o.GetKind() == "Deployment" {
+				v, _, _ := unstructured.NestedString(o.Object, "spec", "template", "metadata", "annotations", DigestAnnotation)
+				return v
+			}
+		}
+		t.Fatal("no Deployment applied")
+		return ""
+	}
+	first := digest("tok-1", nil)
+	if first == "" || digest("tok-1", nil) != first {
+		t.Errorf("identical reinstall changes the digest")
+	}
+	if digest("tok-2", nil) == first || digest("tok-1", []byte("CA")) == first {
+		t.Error("another token or CA does not restart the agent")
+	}
+	if strings.Contains(first, "tok") {
+		t.Error("digest leaks the token")
 	}
 }
