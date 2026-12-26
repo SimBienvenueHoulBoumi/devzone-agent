@@ -134,11 +134,11 @@ func zitadelValues(req Request) map[string]any {
 			},
 		},
 		"ingress": map[string]any{
-			"enabled": true, "className": "traefik", "annotations": annotations, "tls": tls,
+			"enabled": true, "className": IngressClass, "annotations": annotations, "tls": tls,
 			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{"path": "/", "pathType": "Prefix"}}}},
 		},
 		"login": map[string]any{"ingress": map[string]any{
-			"enabled": true, "className": "traefik", "annotations": login, "tls": loginTLS,
+			"enabled": true, "className": IngressClass, "annotations": login, "tls": loginTLS,
 			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{"path": "/ui/v2/login", "pathType": "Prefix"}}}},
 		}},
 	}
