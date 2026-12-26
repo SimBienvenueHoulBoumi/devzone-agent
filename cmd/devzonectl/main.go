@@ -43,6 +43,8 @@ const usage = `usage:
                              [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
   devzonectl bundle create --output <file.tar> [--modules <a,b>] [--agent-version <vX.Y.Z>] [--plan]
                             [--platform <os/arch,…>]   architectures kept (default: all)
+  devzonectl bundle push --bundle <file.tar|dir> --registry <host[:port]/path> [--ca-file <pem>] [--plain-http]
+                            load the bundle into the organization registry (credentials: docker login)
                             offline bundle: catalog charts and every image, at their pinned versions
   devzonectl version
 
@@ -178,6 +180,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 	}
 	if len(args) >= 2 && args[0] == "bundle" && args[1] == "create" {
 		return runBundleCreate(ctx, args[2:], out)
+	}
+	if len(args) >= 2 && args[0] == "bundle" && args[1] == "push" {
+		return runBundlePush(ctx, args[2:], out)
 	}
 	if len(args) >= 2 && args[0] == "console" && args[1] == "install" {
 		return runConsoleInstall(ctx, args[2:], out)
@@ -519,5 +524,62 @@ func runBundleCreate(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "✔ bundle %s: %d charts, %d images (agent %s)\n", *output, len(m.Charts), len(m.Images), m.AgentVersion)
+	return err
+}
+
+// newPusher ouvre le registre de l'organisation ; remplacée dans les tests.
+var newPusher = func(ca []byte, plainHTTP bool) (bundle.Pusher, error) { return bundle.NewRegistryPusher(ca, plainHTTP) }
+
+// runBundlePush vérifie le paquet (archive ou dossier déjà déballé) et le charge dans le registre.
+func runBundlePush(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("bundle push", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	src := fs.String("bundle", "", "")
+	reg := fs.String("registry", "", "")
+	caFile := fs.String("ca-file", "", "")
+	plainHTTP := fs.Bool("plain-http", false, "")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if fs.NArg() > 0 || *src == "" || *reg == "" {
+		return fmt.Errorf("bundle push: --bundle and --registry are required\n%s", usage)
+	}
+	if err := bundle.ValidateRegistry(*reg); err != nil {
+		return err
+	}
+	var ca []byte
+	if *caFile != "" {
+		var err error
+		if ca, err = os.ReadFile(*caFile); err != nil {
+			return fmt.Errorf("certificate authority: %w", err)
+		}
+	}
+	dir := *src
+	if info, err := os.Stat(*src); err != nil {
+		return err
+	} else if !info.IsDir() {
+		abs, err := filepath.Abs(*src)
+		if err != nil {
+			return err
+		}
+		work, err := os.MkdirTemp(filepath.Dir(abs), ".devzone-bundle-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(work)
+		if err := bundle.Extract(abs, work); err != nil {
+			return err
+		}
+		dir = work
+	}
+	pusher, err := newPusher(ca, *plainHTTP)
+	if err != nil {
+		return err
+	}
+	m, err := bundle.Push(ctx, dir, *reg, pusher, out)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "✔ %d images and %d charts in %s (charts: oci://%s/charts)\n", len(m.Images), len(m.Charts), *reg, *reg)
 	return err
 }
