@@ -43,7 +43,7 @@ func NewCollector(client kubernetes.Interface) *Collector {
 func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	info, err := c.client.Discovery().ServerVersion()
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("version de Kubernetes : %w", err)
+		return Snapshot{}, fmt.Errorf("Kubernetes version: %w", err)
 	}
 	list, err := c.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {

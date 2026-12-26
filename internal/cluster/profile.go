@@ -85,15 +85,15 @@ func (c *Collector) profile(ctx context.Context, nodes []corev1.Node, gitVersion
 func (c *Collector) readProfile(ctx context.Context, nodes []corev1.Node, gitVersion string) (*Profile, error) {
 	scs, err := c.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("classes de stockage : %w", err)
+		return nil, fmt.Errorf("storage classes: %w", err)
 	}
 	ics, err := c.client.NetworkingV1().IngressClasses().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("classes d'ingress : %w", err)
+		return nil, fmt.Errorf("ingress classes: %w", err)
 	}
 	groups, err := c.client.Discovery().ServerGroups()
 	if err != nil {
-		return nil, fmt.Errorf("groupes d'API : %w", err)
+		return nil, fmt.Errorf("API groups: %w", err)
 	}
 
 	p := &Profile{
