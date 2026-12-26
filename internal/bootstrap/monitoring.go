@@ -40,7 +40,7 @@ func monitoringValues(req Request) map[string]any {
 				"existingSecret": "grafana-admin", "userKey": "admin-user", "passwordKey": "admin-password",
 			},
 			"ingress": map[string]any{
-				"enabled": true, "ingressClassName": "traefik", "annotations": annotations,
+				"enabled": true, "ingressClassName": IngressClass, "annotations": annotations,
 				"hosts": []any{host}, "tls": tls,
 			},
 		},

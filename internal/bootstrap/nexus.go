@@ -23,7 +23,7 @@ func nexusValues(req Request) map[string]any {
 		"rootPassword": map[string]any{"secret": "nexus-root", "key": "password"},
 		"config":       map[string]any{"enabled": true},
 		"ingress": map[string]any{
-			"enabled": true, "ingressClassName": "traefik", "annotations": annotations,
+			"enabled": true, "ingressClassName": IngressClass, "annotations": annotations,
 			"hosts": []any{host}, "tls": tls,
 		},
 	}

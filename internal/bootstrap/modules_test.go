@@ -552,3 +552,14 @@ func TestPriorityPolicySplitsPlatformAndServices(t *testing.T) {
 		t.Errorf("kyverno platform = %v, harbor platform = %v", m.Platform, h.Platform)
 	}
 }
+
+func TestTraefikCreatesTheIngressClassOfTheModules(t *testing.T) {
+	m, ok := lookup("traefik")
+	if !ok {
+		t.Fatal("no traefik module")
+	}
+	name, _, _ := unstructured.NestedString(m.Values, "ingressClass", "name")
+	if name != IngressClass || IngressClass != "traefik" {
+		t.Errorf("IngressClass created by traefik = %q, modules use %q", name, "traefik")
+	}
+}

@@ -74,12 +74,18 @@ const mi = int64(1) << 20
 // ArgoCDMemoryBytes : mémoire demandée par Argo CD lui-même, toujours installé.
 const ArgoCDMemoryBytes = 1024 * mi
 
+// IngressClass : classe des Ingress des modules et de la console, celle créée par le module traefik.
+const IngressClass = "traefik"
+
 // catalog : liste fermée des modules installables. Versions dans versions.yaml (reprises des rôles ansible
 // de la plateforme, où elles sont éprouvées). Une instruction ne peut choisir qu'ici : ni dépôt, ni chart, ni valeur venus d'ailleurs.
 var catalog = []Module{
 	{
 		Name: "traefik", Platform: true, RepoURL: "https://traefik.github.io/charts", Chart: "traefik", Version: pinned("traefik"),
 		Namespace: "traefik", MemoryBytes: 256 * mi,
+		// Pourquoi : le chart nomme sinon sa classe d'après la release (devzone-traefik), que les Ingress des
+		// modules, en classe traefik, ne désignent pas.
+		Values: map[string]any{"ingressClass": map[string]any{"enabled": true, "isDefaultClass": true, "name": IngressClass}},
 	},
 	{
 		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: pinned("cert-manager"),
