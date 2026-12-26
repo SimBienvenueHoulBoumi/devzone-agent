@@ -31,6 +31,9 @@ func (n *nopCluster) UpsertConfigMapKey(context.Context, string, string, string,
 	return nil
 }
 func (n *nopCluster) DeploymentReady(context.Context, string, string) (bool, error) { return true, nil }
+func (n *nopCluster) Get(context.Context, *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
+	return nil, false, nil
+}
 
 // fakeArgo records the Argo CD steps instead of touching a cluster.
 type fakeArgo struct {
@@ -348,5 +351,15 @@ func TestConsoleInstallReachesTheAdoptedZitadelService(t *testing.T) {
 	}
 	if f.zitadelService != "zitadel" {
 		t.Errorf("adopted zitadel service = %q", f.zitadelService)
+	}
+}
+
+func TestAgentUpgradeNeedsAnInstalledAgent(t *testing.T) {
+	err := run(context.Background(), []string{"agent", "upgrade", "--version", "v9.9.9"}, nil, io.Discard, opener(&nopCluster{}, new(string)))
+	if err == nil || !strings.Contains(err.Error(), "devzonectl agent install") {
+		t.Errorf("err = %v", err)
+	}
+	if err := run(context.Background(), []string{"agent", "upgrade", "--version", "latest"}, nil, io.Discard, opener(&nopCluster{}, new(string))); err == nil {
+		t.Error("invalid version accepted")
 	}
 }

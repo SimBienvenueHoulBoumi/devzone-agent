@@ -149,3 +149,19 @@ func (k *Kube) DeploymentReady(ctx context.Context, namespace, name string) (boo
 	}
 	return d.Status.AvailableReplicas > 0, nil
 }
+
+// Get lit l'objet désigné ; NotFound renvoie found faux, sans erreur.
+func (k *Kube) Get(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
+	ri, err := k.resource(obj)
+	if err != nil {
+		return nil, false, err
+	}
+	cur, err := ri.Get(ctx, obj.GetName(), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return cur, true, nil
+}
