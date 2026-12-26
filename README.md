@@ -322,7 +322,11 @@ devzonectl agent install --platform https://devzone.example --token <jeton>
   aucun argument de processus) ; il est écrit directement dans le Secret.
 - `--context`, `--kubeconfig` : cluster cible (défaut : contexte courant).
 - `--version` : version de l'agent, par défaut celle de devzonectl.
-- `--ca-file` : autorité locale de la plateforme (optionnelle).
+- `--ca-sha256 <empreinte>` : autorité privée de la plateforme, ajoutée par la console à la
+  commande quand son certificat n'est pas public. devzonectl télécharge l'autorité
+  (`<plateforme>/api/agents/ca.crt`), refuse d'installer si son empreinte SHA-256 diffère,
+  vérifie que la plateforme répond bien avec elle, puis la donne à l'agent.
+- `--ca-file` : la même autorité, depuis un fichier (exclusif avec `--ca-sha256`).
 - `--allow-bootstrap` : opt-in au socle ; plus tard `devzonectl agent
   allow-bootstrap` ou `revoke-bootstrap`. Avec l'opt-in, **Argo CD est installé
   tout de suite** : c'est lui qui installe ensuite chaque service.

@@ -177,6 +177,9 @@ spec:
                   fieldPath: metadata.namespace
             - name: SSL_CERT_DIR
               value: /etc/ssl/certs:/etc/devzone-ca
+            # Autorité du certificat de la console, publiée aux agents (empreinte dans la commande d'installation).
+            - name: PLATFORM_CA_FILE
+              value: /etc/devzone-ca/{{ .CAKey }}
             - name: DRY_RUN
               value: "true"
             - name: EVENTS_TOKEN
