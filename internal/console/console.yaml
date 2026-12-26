@@ -191,7 +191,7 @@ spec:
             # Page Membres : Zitadel par son service interne, en-tête Host du domaine externe ; jeton et projet
             # du compte machine (Secret sentinel-zitadel), facultatifs : sans eux la page reste fermée.
             - name: ZITADEL_URL
-              value: http://zitadel.zitadel.svc.cluster.local:8080
+              value: http://{{ .ZitadelService }}.zitadel.svc.cluster.local:8080
             - name: ZITADEL_HOST
               value: zitadel.{{ .Domain }}
             - name: ZITADEL_PROJECT_ID

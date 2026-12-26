@@ -341,7 +341,7 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 			"ports":      map[string]any{"http": map[string]any{"port": int64(80)}},
 		}},
 		"ingress": map[string]any{"gitlab": map[string]any{
-			"className":   "traefik",
+			"className":   IngressClass,
 			"annotations": annotations,
 			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{
 				"path": "/", "pathType": "Prefix",

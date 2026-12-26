@@ -69,17 +69,20 @@ type Options struct {
 	// SSONamespace : namespace des middlewares sso-<rôle> ; autre que sso, un SSO existant est adopté et le
 	// module sso n'est pas installé.
 	SSONamespace string
+	// ZitadelService : Service de Zitadel dans le namespace zitadel (page Membres, préparation des comptes).
+	ZitadelService string
 }
 
 // Defaults : options d'une installation sur domain, avec les images épinglées dans versions.yaml.
 func Defaults(domain string) Options {
 	return Options{
-		Domain:        domain,
-		Namespace:     Namespace,
-		SentinelImage: ImageRegistry + "devzone-sentinel:" + bootstrap.ConsoleVersion("sentinel"),
-		WebImage:      ImageRegistry + "devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"),
-		Issuer:        bootstrap.SelfSignedIssuer,
-		SSONamespace:  "sso",
+		Domain:         domain,
+		Namespace:      Namespace,
+		SentinelImage:  ImageRegistry + "devzone-sentinel:" + bootstrap.ConsoleVersion("sentinel"),
+		WebImage:       ImageRegistry + "devzone-sentinel-web:" + bootstrap.ConsoleVersion("sentinel-web"),
+		Issuer:         bootstrap.SelfSignedIssuer,
+		SSONamespace:   "sso",
+		ZitadelService: bootstrap.ZitadelService,
 	}
 }
 
@@ -88,7 +91,7 @@ func (o Options) Validate() error {
 	if len(o.Domain) > 253 || !domainRe.MatchString(o.Domain) {
 		return fmt.Errorf("%w: domain %q", ErrInvalidOptions, o.Domain)
 	}
-	for name, v := range map[string]string{"namespace": o.Namespace, "issuer": o.Issuer, "sso namespace": o.SSONamespace} {
+	for name, v := range map[string]string{"namespace": o.Namespace, "issuer": o.Issuer, "sso namespace": o.SSONamespace, "zitadel service": o.ZitadelService} {
 		if !domainRe.MatchString(v+".x") || strings.Contains(v, ".") {
 			return fmt.Errorf("%w: %s %q", ErrInvalidOptions, name, v)
 		}

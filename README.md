@@ -151,7 +151,8 @@ développement installé par infra-ansible) : `--cluster-issuer <nom>` utilise c
 lieu de créer l'autorité autosignée ; `--sso-namespace <ns>` réutilise les middlewares `sso-<rôle>` déjà présents dans
 `<ns>` et n'installe pas le module `sso`. Les modules déjà installés par Helm sont laissés tels quels, et un
 administrateur Zitadel qui ne s'appelle pas `admin` garde ses propres rôles. `--sentinel-image` et `--web-image`
-déploient d'autres images que celles épinglées (versions choisies par infra-ansible, registre local).
+déploient d'autres images que celles épinglées (versions choisies par infra-ansible, registre local). `--zitadel-service`
+désigne le Service d'un Zitadel installé hors devzone (par défaut `devzone-zitadel`, celui de la release Argo CD).
 
 En fin d'installation, la commande indique l'adresse, le compte du premier administrateur et la commande qui lit
 son mot de passe dans le cluster (il n'est jamais affiché). Le paquet hors ligne arrive dans une étape suivante.

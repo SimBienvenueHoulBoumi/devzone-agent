@@ -18,17 +18,19 @@ import (
 	"k8s.io/client-go/transport/spdy"
 )
 
-// zitadelService et zitadelPort : service HTTP du chart Zitadel (zitadelInternalURL).
+// ZitadelService : service HTTP du Zitadel installé par devzone, nommé d'après la release Helm (nom de
+// l'Application Argo CD) ; zitadelPort : son port.
 const (
-	zitadelService = "zitadel"
+	ZitadelService = "devzone-zitadel"
 	zitadelPort    = 8080
 )
 
 // UseZitadelForward fait passer les appels à Zitadel par une redirection de port ouverte avec cfg : pour
 // devzonectl, lancé hors du cluster, qui ne joint pas le service interne. La redirection s'ouvre au premier
-// appel (Zitadel n'existe pas encore au début de l'installation) et se rouvre après une coupure.
-func (in *Installer) UseZitadelForward(cfg *rest.Config) {
-	f := &serviceForward{cfg: cfg, namespace: "zitadel", service: zitadelService, port: zitadelPort}
+// appel (Zitadel n'existe pas encore au début de l'installation) et se rouvre après une coupure. service : nom
+// du Service de Zitadel (ZitadelService, ou celui d'un Zitadel installé hors devzone).
+func (in *Installer) UseZitadelForward(cfg *rest.Config, service string) {
+	f := &serviceForward{cfg: cfg, namespace: "zitadel", service: service, port: zitadelPort}
 	in.zitadel = newZitadelHTTPVia(f.url, f.close)
 	in.closeForward = f.close
 }

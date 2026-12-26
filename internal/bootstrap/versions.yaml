@@ -20,5 +20,5 @@ modules:
   devzone-org-operator: "v0.2.2"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.17.1"
-  sentinel-web: "v0.26.1"
+  sentinel: "v0.18.0"
+  sentinel-web: "v0.27.0"

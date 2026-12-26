@@ -100,7 +100,7 @@ func ssoValuesWith(req Request, s ssoSetup) map[string]any {
 		"extraVolumeMounts": []any{map[string]any{"name": "devzone-ca", "mountPath": "/etc/devzone-ca", "readOnly": true}},
 		"ingress": map[string]any{
 			"enabled":     true,
-			"className":   "traefik",
+			"className":   IngressClass,
 			"path":        "/",
 			"pathType":    "Prefix",
 			"hosts":       []any{host},

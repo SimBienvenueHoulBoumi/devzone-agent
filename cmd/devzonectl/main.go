@@ -34,6 +34,7 @@ const usage = `usage:
   devzonectl console install --domain <domain> [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
                              [--cluster-issuer <name>] [--sso-namespace <ns>]   adopt an existing issuer or SSO
                              [--sentinel-image <ref>] [--web-image <ref>]       images other than the pinned ones
+                             [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -306,7 +307,7 @@ func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]
 }
 
 // openConsole ouvre le cluster du kubeconfig avec ses propres droits ; remplacée dans les tests.
-var openConsole = func(kubeconfig, kubeContext string) (consoleTarget, error) {
+var openConsole = func(kubeconfig, kubeContext, zitadelService string) (consoleTarget, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfig != "" {
 		rules.ExplicitPath = kubeconfig
@@ -323,7 +324,7 @@ var openConsole = func(kubeconfig, kubeContext string) (consoleTarget, error) {
 	installer := bootstrap.NewInstaller(kube)
 	// Pourquoi : devzonectl tourne sur le poste de l'administrateur, hors du cluster, où le service de
 	// Zitadel ne répond pas ; la configuration du SSO passe par une redirection de port.
-	installer.UseZitadelForward(cfg)
+	installer.UseZitadelForward(cfg, zitadelService)
 	return ownerTarget{Kube: kube, installer: installer}, nil
 }
 
@@ -347,6 +348,8 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	// Adoption d'une installation existante : son ClusterIssuer, ses middlewares SSO.
 	clusterIssuer := fs.String("cluster-issuer", "", "")
 	ssoNamespace := fs.String("sso-namespace", "", "")
+	// Service d'un Zitadel installé hors devzone (sinon celui de la release devzone-zitadel).
+	zitadelService := fs.String("zitadel-service", "", "")
 	// Images autres que celles épinglées : versions d'infra-ansible, registre local du paquet hors ligne.
 	sentinelImage := fs.String("sentinel-image", "", "")
 	webImage := fs.String("web-image", "", "")
@@ -363,6 +366,9 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if *ssoNamespace != "" {
 		opts.SSONamespace = *ssoNamespace
 	}
+	if *zitadelService != "" {
+		opts.ZitadelService = *zitadelService
+	}
 	if *sentinelImage != "" {
 		opts.SentinelImage = *sentinelImage
 	}
@@ -376,7 +382,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	target, err := openConsole(*kubeconfig, *kubeCtx)
+	target, err := openConsole(*kubeconfig, *kubeCtx, opts.ZitadelService)
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
