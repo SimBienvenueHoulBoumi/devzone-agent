@@ -30,7 +30,7 @@ func NewHTTPClient(caFile string) (*http.Client, error) {
 		case errors.Is(err, fs.ErrNotExist):
 			// Fichier absent : on garde les racines système, sans erreur.
 		case err != nil:
-			return nil, errors.New("lecture de CA_FILE impossible")
+			return nil, errors.New("CA_FILE read failed")
 		default:
 			pool, err := x509.SystemCertPool()
 			if err != nil || pool == nil {
