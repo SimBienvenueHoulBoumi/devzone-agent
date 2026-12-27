@@ -131,7 +131,7 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
 
 1. installe Argo CD et les modules du socle dont la console a besoin (traefik, cert-manager, cloudnative-pg,
    zitadel, sso), par le même code que l'agent ; un module déjà installé hors devzone (release Helm) est laissé tel quel ;
-2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portail` et `superadmin`, action qui
+2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portal` et `superadmin` (les anciennes clés `portail` et `argocd-lecture` gardées pendant la migration, leurs accès complétés par `portal` et `argocd-read`), action qui
    copie les rôles dans le claim `groups`, application OIDC d'oauth2-proxy (identifiants gardés une fois dans le
    Secret `sso/oauth2-proxy`), rôles donnés au premier administrateur ; puis les middlewares Traefik `sso-<rôle>`.
    devzonectl joint l'API de Zitadel par une redirection de port, ouverte à la demande ;
@@ -140,7 +140,7 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
    sont rangés une seule fois dans `devzone-sentinel/sentinel-zitadel` ;
 4. déploie la sentinelle et son interface dans le namespace `devzone-sentinel` depuis les images publiées sur
    ghcr.io, aux versions épinglées dans `internal/bootstrap/versions.yaml` (section `console`) ;
-5. expose la console sur `https://<domaine>` derrière le SSO (rôle `portail`) ; `/healthz`, le point d'entrée des
+5. expose la console sur `https://<domaine>` derrière le SSO (rôle `portal`) ; `/healthz`, le point d'entrée des
    agents et les événements des sondes restent hors SSO, avec leur propre authentification ; les en-têtes
    d'identité venus du client sont toujours effacés ;
 6. génère une seule fois le jeton des sondes et la clé qui signe les instructions envoyées aux agents : une

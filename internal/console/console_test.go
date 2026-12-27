@@ -231,7 +231,7 @@ func TestObjectsExposeTheConsoleBehindTheSSOExceptAgentsProbesAndHealth(t *testi
 		t.Fatal(err)
 	}
 	ui := find(t, objs, "Ingress", "sentinel")
-	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,sso-sso-portail@kubernetescrd" {
+	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,sso-sso-portal@kubernetescrd" {
 		t.Errorf("console middlewares = %q: identity must be stripped, then set by the SSO only", got)
 	}
 	if got := ui.GetAnnotations()["cert-manager.io/cluster-issuer"]; got != bootstrap.SelfSignedIssuer {
@@ -283,7 +283,7 @@ func TestAdoptionUsesTheExistingIssuerAndSSO(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui := find(t, objs, "Ingress", "sentinel")
-	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,traefik-sso-portail@kubernetescrd" {
+	if got := ui.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"]; got != "devzone-sentinel-strip-identity@kubernetescrd,traefik-sso-portal@kubernetescrd" {
 		t.Errorf("middlewares = %q", got)
 	}
 	if got := ui.GetAnnotations()["cert-manager.io/cluster-issuer"]; got != "devzone-local-ca" {
