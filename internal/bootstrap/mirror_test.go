@@ -2,8 +2,15 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -152,5 +159,58 @@ func TestInstallArgoCDFromTheRegistry(t *testing.T) {
 	}
 	if images == 0 || !secret {
 		t.Errorf("images %d, chart repository secret %v", images, secret)
+	}
+}
+
+// selfSigned : certificat PEM autosigné pour les adresses ips (CA et certificat du registre à la fois).
+func selfSigned(t *testing.T, ips ...string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	for _, ip := range ips {
+		tpl.IPAddresses = append(tpl.IPAddresses, net.ParseIP(ip))
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// Pourquoi : le registre démarré dans le cluster a sa propre CA ; Argo CD doit la reconnaître pour lire ses charts,
+// et seulement pour l'hôte que couvre son certificat.
+func TestInstallArgoCDTrustsTheInClusterRegistry(t *testing.T) {
+	trusted := func(registry, cert string) map[string]any {
+		t.Helper()
+		c := &capture{recorder: &recorder{}}
+		c.recorder.secrets = map[string]map[string]string{
+			RegistryNamespace + "/" + RegistryTLSSecret: {"ca.crt": "CA PEM", "tls.crt": cert},
+		}
+		in := NewInstaller(c)
+		in.sleep = func(time.Duration) {}
+		if err := in.SetRegistry(registry); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.InstallArgoCD(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range c.objs {
+			if o.GetKind() == "ConfigMap" && o.GetName() == "argocd-tls-certs-cm" {
+				data, _, _ := unstructured.NestedMap(o.Object, "data")
+				return data
+			}
+		}
+		t.Fatal("argocd-tls-certs-cm not applied")
+		return nil
+	}
+	cert := selfSigned(t, "192.168.49.2")
+	if data := trusted("192.168.49.2:5000", cert); data["192.168.49.2"] != "CA PEM" {
+		t.Errorf("in-cluster registry: data = %v", data)
+	}
+	if data := trusted("registry.corp:5000/devzone", cert); len(data) != 0 {
+		t.Errorf("organization registry: data = %v", data)
 	}
 }

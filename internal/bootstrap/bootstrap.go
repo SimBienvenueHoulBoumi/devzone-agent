@@ -3,10 +3,14 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	_ "embed"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -207,6 +211,9 @@ func (in *Installer) InstallArgoCD(ctx context.Context) error {
 			mirrorPodImages(o.Object, in.registry)
 		}
 		objs = append(objs, chartRepositorySecret(in.registry))
+		if err := in.trustRegistryCA(ctx, objs); err != nil {
+			return err
+		}
 	}
 	if err := in.cluster.EnsureNamespace(ctx, ArgoNamespace); err != nil {
 		return fmt.Errorf("namespace %s: %w", ArgoNamespace, err)
@@ -483,6 +490,51 @@ func mirrorPodImages(obj map[string]any, registry string) {
 		}
 	}
 	_ = unstructured.SetNestedMap(obj, spec, "spec", "template", "spec")
+}
+
+// Registre démarré dans le cluster (devzonectl registry start) : Secret de sa CA et de son certificat.
+const (
+	RegistryNamespace = "devzone-registry"
+	RegistryTLSSecret = "zot-tls"
+)
+
+// trustRegistryCA fait reconnaître à Argo CD (argocd-tls-certs-cm, clé = hôte) la CA du registre démarré dans le
+// cluster, quand le registre de l'installation est le sien : son certificat couvre l'hôte. Sans ce registre,
+// rien ne change (registre de l'organisation, déjà reconnu).
+func (in *Installer) trustRegistryCA(ctx context.Context, objs []*unstructured.Unstructured) error {
+	data, found, err := in.cluster.GetSecret(ctx, RegistryNamespace, RegistryTLSSecret)
+	if err != nil || !found {
+		return err
+	}
+	host := registryHost(in.registry)
+	if !certCovers(data["tls.crt"], host) || data["ca.crt"] == "" {
+		return nil
+	}
+	for _, o := range objs {
+		if o.GetKind() == "ConfigMap" && o.GetName() == "argocd-tls-certs-cm" {
+			return unstructured.SetNestedField(o.Object, data["ca.crt"], "data", host)
+		}
+	}
+	return errors.New("argo cd manifest: no argocd-tls-certs-cm")
+}
+
+// registryHost : hôte du registre, sans port ni chemin.
+func registryHost(registry string) string {
+	host, _, _ := strings.Cut(registry, "/")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
+}
+
+// certCovers : le certificat PEM est valable pour host.
+func certCovers(certPEM, host string) bool {
+	b, _ := pem.Decode([]byte(certPEM))
+	if b == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	return err == nil && c.VerifyHostname(host) == nil
 }
 
 // chartRepositorySecret déclare à Argo CD le dépôt OCI des charts du paquet (lecture anonyme du registre).

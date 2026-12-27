@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -164,4 +165,14 @@ func targetPort(svc *corev1.Service, pod *corev1.Pod, port int) (int, error) {
 		return 0, fmt.Errorf("named port %s not found", p.TargetPort.String())
 	}
 	return 0, fmt.Errorf("service %s has no port %d", svc.Name, port)
+}
+
+// ForwardService ouvre 127.0.0.1:<libre> vers le port d'un pod prêt du Service (devzonectl, hors du cluster) ;
+// addr est host:port, stop ferme la redirection.
+func ForwardService(ctx context.Context, cfg *rest.Config, namespace, service string, port int) (addr string, stop func(), err error) {
+	base, ch, err := forwardService(ctx, cfg, namespace, service, port)
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimPrefix(base, "http://"), func() { close(ch) }, nil
 }
