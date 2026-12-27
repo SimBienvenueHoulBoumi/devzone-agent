@@ -1,0 +1,7 @@
+# Santé du cluster jointe à chaque message de vie (voir health.go).
+# OOMKilled et évictions remontés s'ils datent de moins de lookback
+lookback: 1h
+# Au plus maxItems entrées par liste (nœuds sous pression, OOMKilled, évictions) : la console refuse au-delà
+maxItems: 32
+# Message d'éviction tronqué à maxMessage caractères
+maxMessage: 200
