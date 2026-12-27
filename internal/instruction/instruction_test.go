@@ -176,6 +176,12 @@ func TestParamsAreSignedAndBounded(t *testing.T) {
 	if err := v.VerifyAt(removal, now); err != nil {
 		t.Errorf("signed remove-module refused: %v", err)
 	}
+	upgrade := sign("n6", "version=v0.30.0")
+	upgrade.Action = ActionUpgrade
+	upgrade.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, Canonical(upgrade)))
+	if err := v.VerifyAt(upgrade, now); err != nil {
+		t.Errorf("signed upgrade refused: %v", err)
+	}
 	if err := v.VerifyAt(sign("n4", "modules=a\nb"), now); !errors.Is(err, ErrInvalid) {
 		t.Errorf("params with a newline: err = %v", err)
 	}

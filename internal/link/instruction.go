@@ -13,6 +13,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/selfupdate"
 )
 
 // inventoryTimeout bounds collecting and sending an inventory requested by the platform.
@@ -60,6 +61,8 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		return l.answer(ctx, conn, writeMu, ins, l.bootstrapAnswer(ctx, ins))
 	case instruction.ActionRemoveModule:
 		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
+	case instruction.ActionUpgrade:
+		return l.answer(ctx, conn, writeMu, ins, l.upgradeAnswer(ctx, ins))
 	default:
 		l.cfg.Logger.Warn("instruction rejected: action outside contract", "action", ins.Action)
 		return nil
@@ -141,6 +144,27 @@ func (l *Link) removeAnswer(ctx context.Context, ins instruction.Instruction) bo
 			}
 			resp.Error = "busy"
 		} else {
+			resp.Accepted = true
+		}
+	}
+	return resp
+}
+
+// upgradeAnswer passe l'agent à la version signée ; le déploiement redémarre ensuite le pod, qui se reconnecte seul.
+func (l *Link) upgradeAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeUpgrade, Nonce: ins.Nonce}
+	version, err := selfupdate.ParseVersion(ins.Params)
+	switch {
+	case l.cfg.Updater == nil:
+		resp.Error = "not_allowed"
+	case err != nil:
+		resp.Error = "invalid_version"
+	default:
+		if err := l.cfg.Updater.Upgrade(ctx, version); err != nil {
+			l.cfg.Logger.Warn("agent upgrade failed", "version", version, "err", err)
+			resp.Error = "failed"
+		} else {
+			l.cfg.Logger.Info("agent upgrade requested by the console", "version", version)
 			resp.Accepted = true
 		}
 	}
