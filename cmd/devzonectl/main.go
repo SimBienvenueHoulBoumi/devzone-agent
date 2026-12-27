@@ -52,6 +52,12 @@ const usage = `usage:
   devzonectl bundle push --bundle <file.tar|dir> --registry <host[:port]/path> [--ca-file <pem>] [--plain-http]
                             load the bundle into the organization registry (credentials: docker login)
                             offline bundle: catalog charts and every image, at their pinned versions
+  devzonectl bundle export-image --bundle <file.tar|dir> --image <ref> --output <file.tar> [--platform <os/arch>]
+                            one image of the bundle as a docker archive, to load on a node without a registry
+  devzonectl registry start --bundle <file.tar|dir> [--context <ctx>] [--kubeconfig <file>] [--node <name>]
+                            [--size <50Gi>] [--ca-output <devzone-registry-ca.crt>]
+                            a zot registry in a cluster without one (its image already loaded on the node),
+                            loaded with the bundle; prints how the nodes trust it
   devzonectl version
 
 config repository options (Argo CD follows this repository; needs the bootstrap opt-in):
@@ -189,6 +195,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 	}
 	if len(args) >= 2 && args[0] == "bundle" && args[1] == "push" {
 		return runBundlePush(ctx, args[2:], out)
+	}
+	if len(args) >= 2 && args[0] == "bundle" && args[1] == "export-image" {
+		return runBundleExportImage(args[2:], out)
+	}
+	if len(args) >= 2 && args[0] == "registry" && args[1] == "start" {
+		return runRegistryStart(ctx, args[2:], out)
 	}
 	if len(args) >= 2 && args[0] == "console" && args[1] == "install" {
 		return runConsoleInstall(ctx, args[2:], out)
