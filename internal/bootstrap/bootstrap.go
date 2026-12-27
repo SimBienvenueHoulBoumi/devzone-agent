@@ -70,6 +70,8 @@ type Cluster interface {
 	CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error
 	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
 	DeleteApplication(ctx context.Context, name string) error
+	// DeleteMiddleware supprime un Middleware Traefik ; absent, ce n'est pas une erreur.
+	DeleteMiddleware(ctx context.Context, namespace, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
 	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).

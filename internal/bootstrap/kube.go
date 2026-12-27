@@ -33,6 +33,7 @@ var (
 	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	middlewareResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -220,6 +221,15 @@ func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, 
 func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	policy := metav1.DeletePropagationForeground
 	err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// DeleteMiddleware supprime un Middleware Traefik ; NotFound est ignoré (idempotent).
+func (k *Kube) DeleteMiddleware(ctx context.Context, namespace, name string) error {
+	err := k.dyn.Resource(middlewareResource).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
