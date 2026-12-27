@@ -131,7 +131,7 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
 
 1. installe Argo CD et les modules du socle dont la console a besoin (traefik, cert-manager, cloudnative-pg,
    zitadel, sso), par le même code que l'agent ; un module déjà installé hors devzone (release Helm) est laissé tel quel ;
-2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portal` et `superadmin` (les anciennes clés `portail` et `argocd-lecture` gardées pendant la migration, leurs accès complétés par `portal` et `argocd-read`), action qui
+2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portal` et `superadmin` (une base restaurée qui porte encore les anciennes clés `portail` ou `argocd-lecture` voit ses accès passer à `portal` et `argocd-read`, puis ces anciens rôles et leurs middlewares supprimés), action qui
    copie les rôles dans le claim `groups`, application OIDC d'oauth2-proxy (identifiants gardés une fois dans le
    Secret `sso/oauth2-proxy`), rôles donnés au premier administrateur ; puis les middlewares Traefik `sso-<rôle>`.
    devzonectl joint l'API de Zitadel par une redirection de port, ouverte à la demande ;

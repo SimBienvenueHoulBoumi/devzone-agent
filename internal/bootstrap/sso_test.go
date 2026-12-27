@@ -146,7 +146,7 @@ func TestSSOPrepareConfiguresZitadelOnAFreshInstance(t *testing.T) {
 	if s["client-id"] != "cid" || s["client-secret"] != "csec" || len(s["cookie-secret"]) != 32 {
 		t.Errorf("oauth2-proxy secret = %v (the cookie secret must be 32 bytes)", s)
 	}
-	for _, want := range []string{"Middleware/sso-login", "Middleware/sso-portal-role", "Middleware/sso-portal", "Middleware/sso-portail", "Middleware/sso-superadmin"} {
+	for _, want := range []string{"Middleware/sso-login", "Middleware/sso-portal-role", "Middleware/sso-portal", "Middleware/sso-superadmin"} {
 		if !contains(rec.applied, want) {
 			t.Errorf("%s not applied: %v", want, rec.applied)
 		}
@@ -207,13 +207,14 @@ func TestSSOPrepareRepairsADriftedAction(t *testing.T) {
 	}
 }
 
-// Pourquoi : un accès qui porte l'ancienne clé d'un rôle renommé reçoit la nouvelle, sans perdre l'ancienne.
-func TestSSOPrepareMigratesTheRenamedRoles(t *testing.T) {
+// Pourquoi : une base Zitadel restaurée porte encore les anciennes clés ; elles deviennent les nouvelles, puis les
+// anciens rôles et leurs middlewares disparaissent.
+func TestSSOPrepareReplacesTheFormerRoleKeys(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
 	in.sleep = func(time.Duration) {}
 	z := &ssoZitadel{project: true, app: true, action: true, actionScript: groupsClaimScript, triggers: []string{"act1"},
-		roles: []string{"portail", "argocd-lecture", "superadmin"}, grant: []string{"argocd-lecture", "portail"}}
+		roles: []string{"portail", "argocd-lecture", "superadmin"}, grant: []string{"argocd-lecture", "nexus", "portail"}}
 	in.zitadel = z.api
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -223,28 +224,30 @@ func TestSSOPrepareMigratesTheRenamedRoles(t *testing.T) {
 		t.Fatalf("new role keys = %v", c)
 	}
 	c = z.called("PUT /management/v1/users/u1/grants/g1")
-	if len(c) == 0 || !strings.Contains(c[0], `"roleKeys":["argocd-lecture","argocd-read","portail","portal"]`) {
+	if len(c) == 0 || !strings.Contains(c[0], `"roleKeys":["argocd-read","nexus","portal"]`) {
 		t.Fatalf("migrated grant = %v", c)
 	}
-	if c := z.called("POST /management/v1/users/grants/_search"); len(c) < 2 || !strings.Contains(c[0], `"projectIdQuery":{"projectId":"p1"}`) {
-		t.Errorf("grant search = %v", c)
+	for _, key := range []string{"portail", "argocd-lecture"} {
+		if c := z.called("DELETE /management/v1/projects/p1/roles/" + key); len(c) != 1 {
+			t.Errorf("role %s not deleted: %v", key, z.calls)
+		}
+	}
+	if c := z.called("DELETE /management/v1/projects/p1/roles/superadmin"); len(c) != 0 {
+		t.Errorf("a current role was deleted: %v", c)
+	}
+	for _, name := range []string{"sso/sso-portail", "sso/sso-portail-role", "sso/sso-argocd-lecture-role"} {
+		if !contains(rec.deletedMiddlewares, name) {
+			t.Errorf("middleware %s not deleted: %v", name, rec.deletedMiddlewares)
+		}
 	}
 }
 
-func TestSSOLegacyMiddlewareAcceptsBothKeys(t *testing.T) {
-	got := map[string]string{}
+func TestSSOMiddlewaresAcceptTheirOwnRoleOnly(t *testing.T) {
 	for _, mw := range ssoMiddlewares() {
-		if addr, ok, _ := unstructured.NestedString(mw.Object, "spec", "forwardAuth", "address"); ok {
-			got[mw.GetName()] = addr
+		addr, ok, _ := unstructured.NestedString(mw.Object, "spec", "forwardAuth", "address")
+		if ok && strings.Contains(addr, ",") {
+			t.Errorf("%s = %q", mw.GetName(), addr)
 		}
-	}
-	for _, name := range []string{"sso-portal-role", "sso-portail-role"} {
-		if !strings.HasSuffix(got[name], "allowed_groups=portal,portail") {
-			t.Errorf("%s = %q", name, got[name])
-		}
-	}
-	if !strings.HasSuffix(got["sso-superadmin-role"], "allowed_groups=superadmin") {
-		t.Errorf("sso-superadmin-role = %q", got["sso-superadmin-role"])
 	}
 }
 
