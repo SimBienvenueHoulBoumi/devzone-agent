@@ -1,2 +1,19 @@
 /dist/
 /bin/
+
+# Secrets en clair : jetons d'enregistrement, mots de passe, clés, kubeconfig.
+*token*.txt
+*.pass
+*.password
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+kubeconfig
+*.kubeconfig
+kubeconfig-*
+*.secrets.json
+# Paquets hors ligne écrits par devzonectl bundle create (images et charts, volumineux).
+*.tar
