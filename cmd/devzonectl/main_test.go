@@ -390,6 +390,10 @@ func (bundleCharts) Fetch(context.Context, string, string, string) ([]byte, stri
 	return []byte("c"), "d", nil
 }
 
+func (bundleCharts) FetchRelease(context.Context, string) ([]byte, string, error) {
+	return []byte("c"), "d", nil
+}
+
 type bundleRenderer struct{}
 
 func (bundleRenderer) Images(_ []byte, values map[string]any, _, _ string) ([]string, error) {

@@ -19,16 +19,17 @@ import (
 
 // recorder is a fake Cluster: it records what is applied, in order.
 type recorder struct {
-	mu         sync.Mutex
-	namespaces []string
-	applied    []string
-	failOn     string
-	notReady   int
-	deleted    []string
-	secrets    map[string]map[string]string
-	created    []string
-	serviceIPs map[string]string
-	helm       map[string]bool
+	mu                 sync.Mutex
+	namespaces         []string
+	applied            []string
+	failOn             string
+	notReady           int
+	deleted            []string
+	deletedMiddlewares []string
+	secrets            map[string]map[string]string
+	created            []string
+	serviceIPs         map[string]string
+	helm               map[string]bool
 }
 
 func (r *recorder) HelmReleasePresent(_ context.Context, namespace string) (bool, error) {
@@ -68,6 +69,13 @@ func (r *recorder) ServiceIP(_ context.Context, namespace, name string) (string,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.serviceIPs[namespace+"/"+name], nil
+}
+
+func (r *recorder) DeleteMiddleware(_ context.Context, namespace, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deletedMiddlewares = append(r.deletedMiddlewares, namespace+"/"+name)
+	return nil
 }
 
 func (r *recorder) DeleteApplication(_ context.Context, name string) error {

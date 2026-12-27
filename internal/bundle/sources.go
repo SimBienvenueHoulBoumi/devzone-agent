@@ -91,6 +91,29 @@ func (h HTTPCharts) Fetch(ctx context.Context, repoURL, chart, version string) (
 	return nil, "", fmt.Errorf("%s %s: not in the repository index", chart, version)
 }
 
+// FetchRelease télécharge une archive jointe à une release et son fichier <archive>.sha256 ; refuse une empreinte
+// absente ou fausse.
+func (h HTTPCharts) FetchRelease(ctx context.Context, u string) ([]byte, string, error) {
+	sums, err := h.get(ctx, u+".sha256", 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("checksum: %w", err)
+	}
+	fields := strings.Fields(string(sums))
+	if len(fields) == 0 || len(fields[0]) != sha256.Size*2 {
+		return nil, "", fmt.Errorf("%s.sha256: no SHA-256", u)
+	}
+	want := strings.ToLower(fields[0])
+	data, err := h.get(ctx, u, maxChartBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return nil, "", fmt.Errorf("%s: digest %s, checksum file says %s", u, got, want)
+	}
+	return data, want, nil
+}
+
 func (h HTTPCharts) get(ctx context.Context, u string, limit int64) ([]byte, error) {
 	c := h.Client
 	if c == nil {

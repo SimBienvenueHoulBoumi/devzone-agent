@@ -131,7 +131,7 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
 
 1. installe Argo CD et les modules du socle dont la console a besoin (traefik, cert-manager, cloudnative-pg,
    zitadel, sso), par le même code que l'agent ; un module déjà installé hors devzone (release Helm) est laissé tel quel ;
-2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portal` et `superadmin` (les anciennes clés `portail` et `argocd-lecture` gardées pendant la migration, leurs accès complétés par `portal` et `argocd-read`), action qui
+2. configure le SSO dans Zitadel (module `sso`) : projet `devzone`, rôles `portal` et `superadmin` (une base restaurée qui porte encore les anciennes clés `portail` ou `argocd-lecture` voit ses accès passer à `portal` et `argocd-read`, puis ces anciens rôles et leurs middlewares supprimés), action qui
    copie les rôles dans le claim `groups`, application OIDC d'oauth2-proxy (identifiants gardés une fois dans le
    Secret `sso/oauth2-proxy`), rôles donnés au premier administrateur ; puis les middlewares Traefik `sso-<rôle>`.
    devzonectl joint l'API de Zitadel par une redirection de port, ouverte à la demande ;
@@ -198,7 +198,8 @@ devzonectl bundle create --output devzone-v0.19.0.tar --platform linux/amd64,lin
 - `--modules a,b` : une partie du catalogue, dépendances comprises ; `--plan` affiche la liste
   sans rien copier ; `--platform` garde seulement ces architectures (les images référencées par
   digest restent entières) ; `--agent-version` : agent embarqué (défaut : version de devzonectl).
-- L'opérateur d'organisations (source git) n'est pas encore embarqué : il est signalé.
+- L'opérateur d'organisations (source git) est embarqué par le chart Helm joint à sa release
+  (`devzone-org-operator-X.Y.Z.tgz`, empreinte vérifiée contre son `.sha256`), rendu pour en lister l'image.
 
 Chargement dans le registre interne de l'organisation (Harbor, Nexus, GitLab…), depuis une
 machine qui le joint :
@@ -235,9 +236,8 @@ devzonectl agent install --platform https://devzone.corp --token - --registry re
   `DEVZONE_REGISTRY` de l'agent, gardée par `agent upgrade`), jamais un paramètre d'une
   instruction signée.
 - Limites actuelles : le registre doit être lisible sans identifiants par les nœuds et par
-  Argo CD, en HTTPS reconnu par eux ; l'opérateur d'organisations (source git) n'est pas
-  encore installable depuis le registre. Un registre zot démarré dans le cluster, pour les
-  organisations sans registre, viendra ensuite.
+  Argo CD, en HTTPS reconnu par eux. L'opérateur d'organisations s'installe depuis ce chart
+  poussé dans le registre (image copiée, adresses de Zitadel en valeurs).
 
 ## Format d'inventaire
 
