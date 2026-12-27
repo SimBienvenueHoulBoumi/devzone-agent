@@ -252,13 +252,14 @@ minikube -p <profil> image load zot.tar                   # ou k3s ctr / ctr -n 
 ```
 
 - zot tourne dans `devzone-registry`, sur le nœud choisi (`--node`, sinon le premier nœud prêt), en HTTPS sur le
-  port hôte 5000 (`<IP du nœud>:5000`), image jamais téléchargée (`imagePullPolicy: Never`), données sur un volume
-  (`--size`, 50Gi par défaut) gardé d'une exécution à l'autre.
+  port hôte de `internal/registry/registry.yaml` (`<IP du nœud>:<port>`, `--port`), image jamais téléchargée
+  (`imagePullPolicy: Never`), données sur un volume (`--size`) gardé d'une exécution à l'autre. Ce fichier règle
+  aussi l'attente du registre et la durée de vie de sa CA et de son certificat.
 - Sa CA est générée une fois (Secret `devzone-registry/zot-tls`) et écrite dans `--ca-output` ; le certificat est
   refait si l'adresse du nœud change. Le paquet est poussé par une redirection de port, CA vérifiée.
 - Les nœuds doivent reconnaître cette CA avant l'installation : la commande affiche la configuration containerd
   (`certs.d/<registre>/hosts.toml`), k3s/RKE2 (`registries.yaml`) et minikube (`~/.minikube/certs`).
-  Argo CD la reconnaît seul : `console install --registry <IP>:5000` l'ajoute à `argocd-tls-certs-cm` quand le
+  Argo CD la reconnaît seul : `console install --registry <IP>:<port>` l'ajoute à `argocd-tls-certs-cm` quand le
   certificat du registre couvre cette adresse.
 
 ## Format d'inventaire

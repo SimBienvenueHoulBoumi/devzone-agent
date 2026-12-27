@@ -52,7 +52,9 @@ func withRegistry(t *testing.T, start func(context.Context, kubernetes.Interface
 		return fake.NewSimpleClientset(), &rest.Config{}, nil
 	}
 	startRegistry = start
-	forwardRegistry = func(context.Context, *rest.Config) (string, func(), error) { return "127.0.0.1:40000", func() {}, nil }
+	forwardRegistry = func(context.Context, *rest.Config, int) (string, func(), error) {
+		return "127.0.0.1:40000", func() {}, nil
+	}
 	newPusher = func(c []byte, plain bool) (bundle.Pusher, error) {
 		if plain {
 			t.Error("plain HTTP towards the registry")
@@ -68,14 +70,14 @@ func withRegistry(t *testing.T, start func(context.Context, kubernetes.Interface
 
 func TestRegistryStartPushesTheBundleAndWritesTheCA(t *testing.T) {
 	p, ca := withRegistry(t, func(_ context.Context, _ kubernetes.Interface, o registry.Options, _ io.Writer) (registry.Result, error) {
-		if o.Node != "n1" || o.Size != "50Gi" {
+		if o.Node != "n1" || o.Settings.Port != 5443 || o.Settings.Size != registry.Defaults.Size {
 			t.Errorf("options = %+v", o)
 		}
 		return registry.Result{Address: "192.168.49.2:5000", Node: "n1", CA: []byte("CA PEM")}, nil
 	})
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	var out strings.Builder
-	args := []string{"registry", "start", "--bundle", zotBundle(t), "--node", "n1", "--ca-output", caFile}
+	args := []string{"registry", "start", "--bundle", zotBundle(t), "--node", "n1", "--port", "5443", "--ca-output", caFile}
 	if err := run(context.Background(), args, nil, &out, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +109,9 @@ func TestRegistryStartStopsWhenTheImageIsNotOnTheNode(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"registry", "start"}, nil, io.Discard, nil); err == nil {
 		t.Error("missing --bundle accepted")
+	}
+	if err := run(context.Background(), []string{"registry", "start", "--bundle", src, "--port", "0"}, nil, io.Discard, nil); err == nil {
+		t.Error("port 0 accepted")
 	}
 }
 

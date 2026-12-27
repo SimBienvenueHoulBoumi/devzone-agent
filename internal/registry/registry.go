@@ -3,7 +3,7 @@
 //
 // Le cluster ne peut pas télécharger l'image de zot (aucun registre n'existe encore) : elle doit déjà être chargée
 // sur le nœud choisi. Sinon, Start refuse et donne la commande d'import propre à la distribution détectée. Le
-// registre écoute en HTTPS sur le port hôte Port de ce nœud, avec un certificat signé par une CA générée une fois
+// registre écoute en HTTPS sur le port hôte de ce nœud (registry.yaml), avec un certificat signé par une CA générée une fois
 // (Secret TLSSecret) ; les nœuds et Argo CD doivent faire confiance à cette CA.
 package registry
 
@@ -32,27 +32,25 @@ const (
 	// Namespace, Name : namespace et nom (Deployment, Service, volume) du registre.
 	Namespace = bootstrap.RegistryNamespace
 	Name      = "zot"
-	// Port : port du registre, dans le conteneur et sur le nœud (hostPort).
-	Port = 5000
 	// TLSSecret : CA et certificat du registre (ca.crt, ca.key, tls.crt, tls.key), générés une fois.
 	TLSSecret = bootstrap.RegistryTLSSecret
 	configMap = "zot-config"
-	// readyWait : attente du registre après son déploiement.
-	readyWait = 3 * time.Minute
 )
 
 // ErrImageMissing : l'image de zot n'est pas chargée sur le nœud du registre.
 var ErrImageMissing = errors.New("registry image not loaded on the node")
 
-// Options : nœud du registre (vide : premier nœud prêt par ordre de nom) et taille de son volume.
+// Options : nœud du registre (vide : premier nœud prêt par ordre de nom) et réglages (vides : Defaults).
 type Options struct {
-	Node string
-	Size string
+	Node     string
+	Settings Settings
 }
 
-// Result : adresse du registre pour les nœuds et Argo CD (<IP du nœud>:Port), nœud et CA à leur faire reconnaître.
+// Result : adresse du registre pour les nœuds et Argo CD (<IP du nœud>:<port>), port, nœud et CA à leur faire
+// reconnaître.
 type Result struct {
 	Address string
+	Port    int
 	Node    string
 	CA      []byte
 }
@@ -66,14 +64,14 @@ func Start(ctx context.Context, cs kubernetes.Interface, opts Options, out io.Wr
 }
 
 func start(ctx context.Context, cs kubernetes.Interface, opts Options, out io.Writer, sleep func(time.Duration)) (Result, error) {
-	size := opts.Size
-	if size == "" {
-		size = "50Gi"
+	s := opts.Settings
+	if s == (Settings{}) {
+		s = Defaults
 	}
-	quantity, err := resource.ParseQuantity(size)
-	if err != nil {
-		return Result{}, fmt.Errorf("size %q: %w", size, err)
+	if err := s.Check(); err != nil {
+		return Result{}, err
 	}
+	quantity := resource.MustParse(s.Size)
 	node, err := pickNode(ctx, cs, opts.Node)
 	if err != nil {
 		return Result{}, err
@@ -89,18 +87,18 @@ func start(ctx context.Context, cs kubernetes.Interface, opts Options, out io.Wr
 	if err := ensureNamespace(ctx, cs); err != nil {
 		return Result{}, err
 	}
-	tlsData, err := ensureTLS(ctx, cs, ip)
+	tlsData, err := ensureTLS(ctx, cs, ip, s)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := ensureObjects(ctx, cs, node.Name, quantity); err != nil {
+	if err := ensureObjects(ctx, cs, node.Name, quantity, s.Port); err != nil {
 		return Result{}, err
 	}
-	fmt.Fprintf(out, "… waiting for the registry on %s:%d\n", ip, Port)
-	if err := waitReady(ctx, cs, node, sleep); err != nil {
+	fmt.Fprintf(out, "… waiting for the registry on %s:%d\n", ip, s.Port)
+	if err := waitReady(ctx, cs, node, s, sleep); err != nil {
 		return Result{}, err
 	}
-	return Result{Address: ip + ":" + strconv.Itoa(Port), Node: node.Name, CA: tlsData[caCert]}, nil
+	return Result{Address: ip + ":" + strconv.Itoa(s.Port), Port: s.Port, Node: node.Name, CA: tlsData[caCert]}, nil
 }
 
 // pickNode : le nœud nommé, sinon le premier nœud prêt par ordre de nom (choix stable d'une fois à l'autre).
@@ -217,15 +215,15 @@ func ensureNamespace(ctx context.Context, cs kubernetes.Interface) error {
 	return err
 }
 
-// zotConfig : HTTPS sur Port, stockage sur le volume, lecture et écriture anonymes (le registre ne sert que les
+// zotConfig : HTTPS sur port, stockage sur le volume, lecture et écriture anonymes (le registre ne sert que les
 // copies du paquet ; il n'est joignable que par le réseau du cluster et de ses nœuds).
-func zotConfig() string {
+func zotConfig(port int) string {
 	return `{
   "distSpecVersion": "1.1.0",
   "storage": {"rootDirectory": "/var/lib/registry", "gc": false},
   "http": {
     "address": "0.0.0.0",
-    "port": "` + strconv.Itoa(Port) + `",
+    "port": "` + strconv.Itoa(port) + `",
     "tls": {"cert": "/etc/zot/tls/tls.crt", "key": "/etc/zot/tls/tls.key"},
     "accessControl": {"repositories": {"**": {"anonymousPolicy": ["read", "create", "update"]}}}
   },
@@ -236,8 +234,9 @@ func zotConfig() string {
 
 func labels() map[string]string { return map[string]string{"app.kubernetes.io/name": Name} }
 
-// deployment : un seul pod, sur le nœud choisi, image déjà chargée (jamais téléchargée), port hôte Port.
-func deployment(node string) *appsv1.Deployment {
+// deployment : un seul pod, sur le nœud choisi, image déjà chargée (jamais téléchargée), port hôte port.
+func deployment(node string, port int) *appsv1.Deployment {
+	p := int32(port)
 	one := int32(1)
 	no, uid := false, int64(1000)
 	return &appsv1.Deployment{
@@ -256,9 +255,9 @@ func deployment(node string) *appsv1.Deployment {
 						Image:           Image(),
 						ImagePullPolicy: corev1.PullNever,
 						Args:            []string{"serve", "/etc/zot/config.json"},
-						Ports:           []corev1.ContainerPort{{Name: "https", ContainerPort: Port, HostPort: Port}},
+						Ports:           []corev1.ContainerPort{{Name: "https", ContainerPort: p, HostPort: p}},
 						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
-							Path: "/v2/", Port: intstr.FromInt(Port), Scheme: corev1.URISchemeHTTPS,
+							Path: "/v2/", Port: intstr.FromInt(port), Scheme: corev1.URISchemeHTTPS,
 						}}},
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: &no,
@@ -287,9 +286,9 @@ func boolPtr(b bool) *bool { return &b }
 
 // ensureObjects crée ou met à jour la configuration, le Service et le Deployment ; le volume n'est créé qu'une
 // fois (ses données survivent à une nouvelle exécution).
-func ensureObjects(ctx context.Context, cs kubernetes.Interface, node string, size resource.Quantity) error {
+func ensureObjects(ctx context.Context, cs kubernetes.Interface, node string, size resource.Quantity, port int) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: configMap, Namespace: Namespace, Labels: labels()},
-		Data: map[string]string{"config.json": zotConfig()}}
+		Data: map[string]string{"config.json": zotConfig(port)}}
 	if _, err := cs.CoreV1().ConfigMaps(Namespace).Create(ctx, cm, metav1.CreateOptions{}); apierrors.IsAlreadyExists(err) {
 		_, err = cs.CoreV1().ConfigMaps(Namespace).Update(ctx, cm, metav1.UpdateOptions{})
 		if err != nil {
@@ -311,13 +310,13 @@ func ensureObjects(ctx context.Context, cs kubernetes.Interface, node string, si
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: Namespace, Labels: labels()},
 		Spec: corev1.ServiceSpec{Selector: labels(), Ports: []corev1.ServicePort{{
-			Name: "https", Port: Port, TargetPort: intstr.FromInt(Port),
+			Name: "https", Port: int32(port), TargetPort: intstr.FromInt(port),
 		}}},
 	}
 	if _, err := cs.CoreV1().Services(Namespace).Create(ctx, svc, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	dep := deployment(node)
+	dep := deployment(node, port)
 	if _, err := cs.AppsV1().Deployments(Namespace).Create(ctx, dep, metav1.CreateOptions{}); apierrors.IsAlreadyExists(err) {
 		_, err = cs.AppsV1().Deployments(Namespace).Update(ctx, dep, metav1.UpdateOptions{})
 		return err
@@ -328,8 +327,8 @@ func ensureObjects(ctx context.Context, cs kubernetes.Interface, node string, si
 }
 
 // waitReady attend un pod prêt ; une image absente (ErrImageNeverPull) est signalée tout de suite.
-func waitReady(ctx context.Context, cs kubernetes.Interface, node *corev1.Node, sleep func(time.Duration)) error {
-	deadline := time.Now().Add(readyWait)
+func waitReady(ctx context.Context, cs kubernetes.Interface, node *corev1.Node, s Settings, sleep func(time.Duration)) error {
+	deadline := time.Now().Add(s.ReadyWait)
 	for {
 		pods, err := cs.CoreV1().Pods(Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + Name})
 		if err != nil {
@@ -346,12 +345,12 @@ func waitReady(ctx context.Context, cs kubernetes.Interface, node *corev1.Node, 
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("registry not ready after %s (kubectl -n %s describe pod -l app.kubernetes.io/name=%s)", readyWait, Namespace, Name)
+			return fmt.Errorf("registry not ready after %s (kubectl -n %s describe pod -l app.kubernetes.io/name=%s)", s.ReadyWait, Namespace, Name)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		sleep(2 * time.Second)
+		sleep(s.ReadyPoll)
 	}
 }
 

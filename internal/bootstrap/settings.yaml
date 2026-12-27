@@ -1,0 +1,3 @@
+# Réglages de l'installation du socle, hors versions (versions.yaml).
+# Accès Zitadel lus par page lors de la migration des rôles renommés (RoleRenames)
+ssoGrantPage: 100

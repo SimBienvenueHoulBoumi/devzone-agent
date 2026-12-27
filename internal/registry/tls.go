@@ -28,16 +28,9 @@ const (
 	tlsKey  = "tls.key"
 )
 
-// Durées : la CA (que les nœuds reconnaissent) dure longtemps ; le certificat est refait avant sa fin.
-const (
-	caLifetime   = 10 * 365 * 24 * time.Hour
-	certLifetime = 2 * 365 * 24 * time.Hour
-	certRenew    = 30 * 24 * time.Hour
-)
-
 // ensureTLS garde la CA du Secret (la refaire obligerait à la redistribuer aux nœuds) et refait le certificat
 // s'il manque, expire bientôt ou ne couvre pas l'adresse ip du nœud.
-func ensureTLS(ctx context.Context, cs kubernetes.Interface, ip string) (map[string][]byte, error) {
+func ensureTLS(ctx context.Context, cs kubernetes.Interface, ip string, s Settings) (map[string][]byte, error) {
 	secrets := cs.CoreV1().Secrets(Namespace)
 	existing, err := secrets.Get(ctx, TLSSecret, metav1.GetOptions{})
 	found := err == nil
@@ -53,24 +46,24 @@ func ensureTLS(ctx context.Context, cs kubernetes.Interface, ip string) (map[str
 		if found && len(data[caCert]) > 0 {
 			return nil, fmt.Errorf("secret %s/%s: %w", Namespace, TLSSecret, err)
 		}
-		if ca, key, data[caCert], data[caKey], err = newCA(); err != nil {
+		if ca, key, data[caCert], data[caKey], err = newCA(s); err != nil {
 			return nil, err
 		}
 	}
-	if !certValid(data[tlsCert], ca, ip) {
-		if data[tlsCert], data[tlsKey], err = newCert(ca, key, ip); err != nil {
+	if !certValid(data[tlsCert], ca, ip, s.CertRenew) {
+		if data[tlsCert], data[tlsKey], err = newCert(ca, key, ip, s); err != nil {
 			return nil, err
 		}
 	} else if found {
 		return data, nil
 	}
-	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: TLSSecret, Namespace: Namespace, Labels: labels()},
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: TLSSecret, Namespace: Namespace, Labels: labels()},
 		Type: corev1.SecretTypeOpaque, Data: data}
 	if found {
-		s.ResourceVersion = existing.ResourceVersion
-		_, err = secrets.Update(ctx, s, metav1.UpdateOptions{})
+		secret.ResourceVersion = existing.ResourceVersion
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	} else {
-		_, err = secrets.Create(ctx, s, metav1.CreateOptions{})
+		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
 	}
 	return data, err
 }
@@ -94,7 +87,7 @@ func parseCA(data map[string][]byte) (*x509.Certificate, *ecdsa.PrivateKey, erro
 
 func serial() (*big.Int, error) { return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127)) }
 
-func newCA() (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte, error) {
+func newCA(s Settings) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -106,7 +99,7 @@ func newCA() (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte, error) {
 	now := time.Now()
 	tpl := &x509.Certificate{
 		SerialNumber: sn, Subject: pkix.Name{CommonName: "devzone registry CA"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(caLifetime),
+		NotBefore: now.Add(-s.ClockSkew), NotAfter: now.Add(s.CALifetime),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
@@ -135,7 +128,7 @@ func hosts(ip string) ([]net.IP, []string) {
 	return ips, []string{"localhost", Name + "." + Namespace + ".svc", Name + "." + Namespace + ".svc.cluster.local"}
 }
 
-func newCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, ip string) ([]byte, []byte, error) {
+func newCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, ip string, s Settings) ([]byte, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -148,7 +141,7 @@ func newCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, ip string) ([]byte, 
 	now := time.Now()
 	tpl := &x509.Certificate{
 		SerialNumber: sn, Subject: pkix.Name{CommonName: ip},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(certLifetime),
+		NotBefore: now.Add(-s.ClockSkew), NotAfter: now.Add(s.CertLifetime),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses: ips, DNSNames: dns,
 	}
@@ -164,14 +157,14 @@ func newCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, ip string) ([]byte, 
 		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), nil
 }
 
-// certValid : certificat signé par ca, valide encore plus de certRenew, couvrant ip.
-func certValid(raw []byte, ca *x509.Certificate, ip string) bool {
+// certValid : certificat signé par ca, valide encore plus de renew, couvrant ip.
+func certValid(raw []byte, ca *x509.Certificate, ip string, renew time.Duration) bool {
 	b, _ := pem.Decode(raw)
 	if b == nil {
 		return false
 	}
 	c, err := x509.ParseCertificate(b.Bytes)
-	if err != nil || time.Until(c.NotAfter) < certRenew {
+	if err != nil || time.Until(c.NotAfter) < renew {
 		return false
 	}
 	if c.CheckSignatureFrom(ca) != nil {
