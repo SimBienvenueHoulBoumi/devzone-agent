@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,7 +88,7 @@ func (k *Kube) Modules(ctx context.Context) ([]ModuleStatus, error) {
 	for _, app := range list.Items {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
-		out = append(out, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health})
+		out = append(out, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health, URL: moduleURL(app.Object)})
 	}
 	return out, nil
 }
@@ -247,7 +248,23 @@ type ModuleStatus struct {
 	// Message : cause d'un module qui n'est pas sain (message de santé d'Argo CD ou première ressource en
 	// échec), au plus maxModuleMessage caractères ; vide pour un module sain.
 	Message string `json:"message,omitempty"`
+	// URL : adresse publique du module (première adresse https qu'Argo CD tire de ses Ingress) ; vide sans Ingress.
+	URL string `json:"url,omitempty"`
 }
+
+// moduleURL : première adresse https de status.summary.externalURLs, au plus maxModuleURL caractères.
+func moduleURL(app map[string]any) string {
+	urls, _, _ := unstructured.NestedStringSlice(app, "status", "summary", "externalURLs")
+	for _, u := range urls {
+		if strings.HasPrefix(u, "https://") && len(u) <= maxModuleURL {
+			return u
+		}
+	}
+	return ""
+}
+
+// maxModuleURL borne l'adresse rapportée (la console refuse une adresse plus longue).
+const maxModuleURL = 2048
 
 // maxModuleMessage borne la cause rapportée (la console refuse un texte plus long).
 const maxModuleMessage = 200
@@ -340,7 +357,7 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health,
-			Message: healthCause(app.Object, health)})
+			Message: healthCause(app.Object, health), URL: moduleURL(app.Object)})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
