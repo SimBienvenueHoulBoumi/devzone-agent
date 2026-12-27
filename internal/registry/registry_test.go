@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestStartDeploysTheRegistryOnTheNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Address != "192.168.49.2:5000" || res.Node != "devzone" {
+	if res.Address != "192.168.49.2:"+strconv.Itoa(Defaults.Port) || res.Port != Defaults.Port || res.Node != "devzone" {
 		t.Errorf("result = %+v", res)
 	}
 	dep, err := cs.AppsV1().Deployments(Namespace).Get(context.Background(), Name, metav1.GetOptions{})
@@ -70,7 +71,7 @@ func TestStartDeploysTheRegistryOnTheNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := dep.Spec.Template.Spec.Containers[0]
-	if c.Image != Image() || c.ImagePullPolicy != corev1.PullNever || c.Ports[0].HostPort != Port {
+	if c.Image != Image() || c.ImagePullPolicy != corev1.PullNever || c.Ports[0].HostPort != int32(Defaults.Port) {
 		t.Errorf("container = %+v", c)
 	}
 	if dep.Spec.Template.Spec.NodeSelector["kubernetes.io/hostname"] != "devzone" {
@@ -84,7 +85,7 @@ func TestStartDeploysTheRegistryOnTheNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !certValid(s.Data[tlsCert], ca, "192.168.49.2") || !certValid(s.Data[tlsCert], ca, "127.0.0.1") {
+	if !certValid(s.Data[tlsCert], ca, "192.168.49.2", Defaults.CertRenew) || !certValid(s.Data[tlsCert], ca, "127.0.0.1", Defaults.CertRenew) {
 		t.Error("certificate does not cover the node and the local forward")
 	}
 	if !bytes.Equal(res.CA, s.Data[caCert]) {
@@ -105,7 +106,7 @@ func TestStartDeploysTheRegistryOnTheNode(t *testing.T) {
 	if !bytes.Equal(s2.Data[caCert], s.Data[caCert]) || !bytes.Equal(res2.CA, res.CA) {
 		t.Error("the CA was replaced")
 	}
-	if !certValid(s2.Data[tlsCert], ca, "192.168.49.3") {
+	if !certValid(s2.Data[tlsCert], ca, "192.168.49.3", Defaults.CertRenew) {
 		t.Error("certificate not renewed for the new address")
 	}
 }
@@ -135,7 +136,7 @@ func TestDetectAndImportInstructions(t *testing.T) {
 }
 
 func TestTheCAIsACertificateAuthority(t *testing.T) {
-	_, _, raw, _, err := newCA()
+	_, _, raw, _, err := newCA(Defaults)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +144,26 @@ func TestTheCAIsACertificateAuthority(t *testing.T) {
 	c, err := x509.ParseCertificate(b.Bytes)
 	if err != nil || !c.IsCA {
 		t.Fatalf("ca = %v %v", c, err)
+	}
+}
+
+func TestSettingsAreCheckedAtLoad(t *testing.T) {
+	if Defaults.Port == 0 || Defaults.Size == "" || Defaults.ReadyPoll == 0 || Defaults.ClockSkew == 0 {
+		t.Fatalf("defaults = %+v", Defaults)
+	}
+	base := string(settingsFile)
+	for _, bad := range []string{
+		strings.Replace(base, "port: 5000", "port: 70000", 1),
+		strings.Replace(base, "size: 50Gi", "size: lots", 1),
+		strings.Replace(base, "readyWait: 3m", "readyWait: soon", 1),
+		strings.Replace(base, "certRenew: 720h", "certRenew: 20000h", 1),
+		base + "unknown: 1\n",
+	} {
+		if _, err := parseSettings([]byte(bad)); err == nil {
+			t.Errorf("accepted:\n%s", bad)
+		}
+	}
+	if _, err := start(context.Background(), fake.NewSimpleClientset(), Options{Settings: Settings{Port: 1, Size: "-1Gi"}}, &bytes.Buffer{}, func(time.Duration) {}); err == nil {
+		t.Error("negative size accepted")
 	}
 }

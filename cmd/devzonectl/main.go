@@ -55,7 +55,7 @@ const usage = `usage:
   devzonectl bundle export-image --bundle <file.tar|dir> --image <ref> --output <file.tar> [--platform <os/arch>]
                             one image of the bundle as a docker archive, to load on a node without a registry
   devzonectl registry start --bundle <file.tar|dir> [--context <ctx>] [--kubeconfig <file>] [--node <name>]
-                            [--size <50Gi>] [--ca-output <devzone-registry-ca.crt>]
+                            [--port <port>] [--size <quantity>] [--ca-output <devzone-registry-ca.crt>]
                             a zot registry in a cluster without one (its image already loaded on the node),
                             loaded with the bundle; prints how the nodes trust it
   devzonectl version

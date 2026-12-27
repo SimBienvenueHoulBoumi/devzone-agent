@@ -108,8 +108,8 @@ var registryCluster = func(kubeconfig, kubeContext string) (kubernetes.Interface
 // startRegistry et forwardRegistry : démarrage du registre et redirection vers lui ; remplacées dans les tests.
 var (
 	startRegistry   = registry.Start
-	forwardRegistry = func(ctx context.Context, cfg *rest.Config) (string, func(), error) {
-		return bootstrap.ForwardService(ctx, cfg, registry.Namespace, registry.Name, registry.Port)
+	forwardRegistry = func(ctx context.Context, cfg *rest.Config, port int) (string, func(), error) {
+		return bootstrap.ForwardService(ctx, cfg, registry.Namespace, registry.Name, port)
 	}
 )
 
@@ -121,13 +121,18 @@ func runRegistryStart(ctx context.Context, args []string, out io.Writer) error {
 	kubeCtx := fs.String("context", "", "")
 	kubeconfig := fs.String("kubeconfig", "", "")
 	node := fs.String("node", "", "")
-	size := fs.String("size", "50Gi", "")
+	settings := registry.Defaults
+	fs.IntVar(&settings.Port, "port", settings.Port, "")
+	fs.StringVar(&settings.Size, "size", settings.Size, "")
 	caOutput := fs.String("ca-output", "devzone-registry-ca.crt", "")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
 	if fs.NArg() > 0 || *src == "" {
 		return fmt.Errorf("registry start: --bundle is required\n%s", usage)
+	}
+	if err := settings.Check(); err != nil {
+		return err
 	}
 	dir, m, cleanup, err := openBundle(*src)
 	if err != nil {
@@ -141,7 +146,7 @@ func runRegistryStart(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
-	res, err := startRegistry(ctx, cs, registry.Options{Node: *node, Size: *size}, out)
+	res, err := startRegistry(ctx, cs, registry.Options{Node: *node, Settings: settings}, out)
 	if err != nil {
 		if errors.Is(err, registry.ErrImageMissing) {
 			return fmt.Errorf("%w\n(the bundle given here is %s)", err, *src)
@@ -152,7 +157,7 @@ func runRegistryStart(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("registry CA: %w", err)
 	}
 	fmt.Fprintf(out, "✔ registry running on node %s at %s, CA written to %s\n", res.Node, res.Address, *caOutput)
-	local, stop, err := forwardRegistry(ctx, cfg)
+	local, stop, err := forwardRegistry(ctx, cfg, res.Port)
 	if err != nil {
 		return fmt.Errorf("forward to the registry: %w", err)
 	}

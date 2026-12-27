@@ -1,0 +1,15 @@
+# Réglages du registre zot démarré dans un cluster hors ligne sans registre (devzonectl registry start).
+# port et size se changent aussi par --port et --size ; les durées s'écrivent comme en Go (3m, 720h).
+port: 5000
+size: 50Gi
+# Attente du pod du registre après son déploiement
+readyWait: 3m
+# Toutes les 2 s pendant cette attente
+readyPoll: 2s
+# La CA est distribuée aux nœuds : elle dure longtemps et n'est jamais refaite
+caLifetime: 87600h
+# Certificat du registre, refait quand il lui reste moins de certRenew
+certLifetime: 17520h
+certRenew: 720h
+# Marge pour une horloge de nœud un peu en retard : les certificats valent dès clockSkew avant leur création
+clockSkew: 1h
