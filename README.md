@@ -239,6 +239,29 @@ devzonectl agent install --platform https://devzone.corp --token - --registry re
   Argo CD, en HTTPS reconnu par eux. L'opérateur d'organisations s'installe depuis ce chart
   poussé dans le registre (image copiée, adresses de Zitadel en valeurs).
 
+### Cluster sans registre (devzonectl registry start)
+
+Un cluster hors ligne sans registre ne peut pas télécharger l'image du registre lui-même : elle est d'abord
+chargée sur un nœud, depuis le paquet, puis `registry start` démarre zot dessus et y pousse le paquet.
+
+```sh
+devzonectl registry start --bundle devzone.tar            # refuse et donne les deux commandes ci-dessous si besoin
+devzonectl bundle export-image --bundle devzone.tar --image ghcr.io/project-zot/zot:<version> \
+  --platform linux/<arch> --output zot.tar
+minikube -p <profil> image load zot.tar                   # ou k3s ctr / ctr -n k8s.io images import, kind load …
+```
+
+- zot tourne dans `devzone-registry`, sur le nœud choisi (`--node`, sinon le premier nœud prêt), en HTTPS sur le
+  port hôte de `internal/registry/registry.yaml` (`<IP du nœud>:<port>`, `--port`), image jamais téléchargée
+  (`imagePullPolicy: Never`), données sur un volume (`--size`) gardé d'une exécution à l'autre. Ce fichier règle
+  aussi l'attente du registre et la durée de vie de sa CA et de son certificat.
+- Sa CA est générée une fois (Secret `devzone-registry/zot-tls`) et écrite dans `--ca-output` ; le certificat est
+  refait si l'adresse du nœud change. Le paquet est poussé par une redirection de port, CA vérifiée.
+- Les nœuds doivent reconnaître cette CA avant l'installation : la commande affiche la configuration containerd
+  (`certs.d/<registre>/hosts.toml`), k3s/RKE2 (`registries.yaml`) et minikube (`~/.minikube/certs`).
+  Argo CD la reconnaît seul : `console install --registry <IP>:<port>` l'ajoute à `argocd-tls-certs-cm` quand le
+  certificat du registre couvre cette adresse.
+
 ## Format d'inventaire
 
 L'inventaire brut est un objet JSON dont toutes les clés de premier niveau sont

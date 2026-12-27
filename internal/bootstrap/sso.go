@@ -426,13 +426,11 @@ func ssoGrantAdmin(call zitadelCaller, projectID string) error {
 	return call(http.MethodPut, "/management/v1/users/"+userID+"/grants/"+grants.Result[0].ID, map[string]any{"roleKeys": have}, nil)
 }
 
-// grantPage : accès lus par page lors de la migration des rôles renommés.
-const grantPage = 100
-
 // ssoMigrateRenamedRoles remplace, dans chaque accès du projet, l'ancienne clé d'un rôle renommé par la nouvelle,
 // puis supprime les anciens rôles du projet.
 func ssoMigrateRenamedRoles(call zitadelCaller, projectID string) error {
-	for offset := 0; ; offset += grantPage {
+	page := settings.SSOGrantPage
+	for offset := 0; ; offset += page {
 		var grants struct {
 			Result []struct {
 				ID       string   `json:"id"`
@@ -441,7 +439,7 @@ func ssoMigrateRenamedRoles(call zitadelCaller, projectID string) error {
 			} `json:"result"`
 		}
 		search := map[string]any{
-			"query":   map[string]any{"offset": offset, "limit": grantPage},
+			"query":   map[string]any{"offset": offset, "limit": page},
 			"queries": []any{map[string]any{"projectIdQuery": map[string]any{"projectId": projectID}}},
 		}
 		if err := call(http.MethodPost, "/management/v1/users/grants/_search", search, &grants); err != nil {
@@ -457,7 +455,7 @@ func ssoMigrateRenamedRoles(call zitadelCaller, projectID string) error {
 				return err
 			}
 		}
-		if len(grants.Result) < grantPage {
+		if len(grants.Result) < page {
 			break
 		}
 	}
