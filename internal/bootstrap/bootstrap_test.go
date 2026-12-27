@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -396,5 +397,69 @@ func TestApplyCRReturnsOtherErrorsAtOnce(t *testing.T) {
 	obj := &unstructured.Unstructured{Object: map[string]any{"kind": "Cluster", "metadata": map[string]any{"name": "zitadel-db"}}}
 	if err := in.applyCR(context.Background(), obj); err == nil {
 		t.Error("error swallowed")
+	}
+}
+
+func TestReporterShowsPendingModulesAndTheCauseOfAFailure(t *testing.T) {
+	kube := fake.NewClientset()
+	kube.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authorizationv1.SelfSubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	app := func(module, health string, extra map[string]any) *unstructured.Unstructured {
+		status := map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": health}}
+		for k, v := range extra {
+			status[k] = v
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+			"metadata": map[string]any{"name": "devzone-" + module, "namespace": ArgoNamespace, "labels": map[string]any{ModuleLabel: module}},
+			"status":   status,
+		}}
+	}
+	nexus := app("nexus", "Degraded", map[string]any{"resources": []any{
+		map[string]any{"kind": "StatefulSet", "name": "devzone-nexus-nexus3", "health": map[string]any{"status": "Healthy"}},
+		map[string]any{"kind": "Job", "name": "devzone-nexus-nexus3-config-1", "health": map[string]any{"status": "Degraded", "message": "Job has reached the specified backoff limit"}},
+	}})
+	gitlab := app("gitlab", "Healthy", nil)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{appResource: "ApplicationList"}, nexus, gitlab)
+	in := NewInstaller(&recorder{})
+	in.phase, in.modules = PhaseApplying, []string{"traefik", "nexus", "sso", "devzone-org-operator"}
+	in.addExternal("traefik")
+
+	st := NewReporter(kube, dyn, "devzone-agent", in).Status(context.Background())
+	got := map[string]ModuleStatus{}
+	var order []string
+	for _, m := range st.Modules {
+		got[m.Name] = m
+		order = append(order, m.Name)
+	}
+	if len(st.Modules) != 5 {
+		t.Fatalf("modules = %v", order)
+	}
+	if m := got["nexus"]; m.Message != "Job/devzone-nexus-nexus3-config-1: Job has reached the specified backoff limit" {
+		t.Errorf("nexus cause = %q", m.Message)
+	}
+	if got["gitlab"].Message != "" {
+		t.Errorf("healthy module carries a cause: %q", got["gitlab"].Message)
+	}
+	for _, name := range []string{"sso", "devzone-org-operator"} {
+		if m, ok := got[name]; !ok || m.Sync != "" || m.Health != "" {
+			t.Errorf("pending %s = %+v (present %v)", name, m, ok)
+		}
+	}
+
+	in.phase = PhaseDone
+	st = NewReporter(kube, dyn, "devzone-agent", in).Status(context.Background())
+	if len(st.Modules) != 3 {
+		t.Errorf("pending modules still reported after the install: %+v", st.Modules)
+	}
+}
+
+func TestHealthCauseIsBounded(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	got := healthCause(map[string]any{"status": map[string]any{"health": map[string]any{"message": long}}}, "Degraded")
+	if n := len([]rune(got)); n != maxModuleMessage {
+		t.Errorf("cause of %d characters", n)
 	}
 }

@@ -26,5 +26,5 @@ images:
   zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.20.1"
-  sentinel-web: "v0.27.0"
+  sentinel: "v0.21.0"
+  sentinel-web: "v0.28.0"

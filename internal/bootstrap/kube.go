@@ -234,7 +234,13 @@ type ModuleStatus struct {
 	Name   string `json:"name"`
 	Sync   string `json:"sync"`
 	Health string `json:"health"`
+	// Message : cause d'un module qui n'est pas sain (message de santé d'Argo CD ou première ressource en
+	// échec), au plus maxModuleMessage caractères ; vide pour un module sain.
+	Message string `json:"message,omitempty"`
 }
+
+// maxModuleMessage borne la cause rapportée (la console refuse un texte plus long).
+const maxModuleMessage = 200
 
 // Status : état du socle rapporté dans chaque message de vie.
 type Status struct {
@@ -284,12 +290,14 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 // Sans Argo CD (pas encore installé), la liste des modules est vide.
 func (r *Reporter) Status(ctx context.Context) *Status {
 	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
-	var external []string
+	var external, requested []string
 	if r.installer != nil {
-		st.Phase, st.Error, _ = r.installer.State()
+		st.Phase, st.Error, requested = r.installer.State()
 		external = r.installer.External()
 	}
+	running := st.Phase == PhaseInstalling || st.Phase == PhaseApplying
 	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
+	// Pendant une installation, les modules demandés pas encore commencés suivent, sans état (en attente).
 	defer func() {
 		seen := map[string]bool{}
 		for _, m := range st.Modules {
@@ -297,7 +305,17 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		}
 		for _, name := range external {
 			if !seen[name] {
+				seen[name] = true
 				st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: SyncExternal, Health: "Healthy"})
+			}
+		}
+		if !running {
+			return
+		}
+		for _, name := range requested {
+			if !seen[name] {
+				seen[name] = true
+				st.Modules = append(st.Modules, ModuleStatus{Name: name})
 			}
 		}
 	}()
@@ -311,7 +329,8 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 	for _, app := range list.Items {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
-		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health})
+		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health,
+			Message: healthCause(app.Object, health)})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -340,4 +359,35 @@ func (r *Reporter) Start(ctx context.Context, req Request) error {
 		return ErrBusy
 	}
 	return r.installer.Start(ctx, req)
+}
+
+// healthCause : pourquoi un module n'est pas sain, d'après son Application : message de santé d'Argo CD, sinon
+// première ressource ni saine ni en cours (« Kind/nom : message »). Vide pour un module sain.
+func healthCause(app map[string]any, health string) string {
+	if health == "" || health == "Healthy" {
+		return ""
+	}
+	msg, _, _ := unstructured.NestedString(app, "status", "health", "message")
+	if msg == "" {
+		resources, _, _ := unstructured.NestedSlice(app, "status", "resources")
+		for _, item := range resources {
+			res, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			h, _, _ := unstructured.NestedString(res, "health", "status")
+			if h == "" || h == "Healthy" || h == "Progressing" {
+				continue
+			}
+			kind, _, _ := unstructured.NestedString(res, "kind")
+			name, _, _ := unstructured.NestedString(res, "name")
+			m, _, _ := unstructured.NestedString(res, "health", "message")
+			msg = kind + "/" + name + ": " + firstNonEmpty(m, h)
+			break
+		}
+	}
+	if r := []rune(msg); len(r) > maxModuleMessage {
+		msg = string(r[:maxModuleMessage-1]) + "…"
+	}
+	return msg
 }
