@@ -30,10 +30,18 @@ const (
 )
 
 // SSORoles : rôles du projet devzone ; chacun a son middleware sso-<rôle> (connecté et porteur du rôle).
-// portail ouvre la console ; superadmin, sa supervision. Le premier administrateur humain reçoit les deux.
+// portal ouvre la console ; superadmin, sa supervision. Le premier administrateur humain reçoit les deux.
 var SSORoles = []struct{ Key, DisplayName string }{
-	{"portail", "Console devzone"},
+	{"portal", "Console devzone"},
 	{"superadmin", "Platform supervision"},
+}
+
+// RoleRenames : rôles renommés (infra-ansible #348). Tant que la migration dure, l'ancienne clé reste dans le projet
+// et dans les accès, son middleware aussi ; la nouvelle est créée dès que l'ancienne existe, et chaque accès qui
+// porte l'ancienne reçoit la nouvelle (ssoMigrateRenamedRoles).
+var RoleRenames = []struct{ Old, New, DisplayName string }{
+	{"portail", "portal", "Console devzone"},
+	{"argocd-lecture", "argocd-read", "Argo CD read-only"},
 }
 
 // complementTokenTriggers : déclencheurs du flux auxquels l'action est branchée.
@@ -140,6 +148,9 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 		}}); err != nil {
 			return err
 		}
+		if err := ssoMigrateRenamedRoles(call, projectID); err != nil {
+			return err
+		}
 		if err := ssoGrantAdmin(call, projectID); err != nil {
 			return err
 		}
@@ -238,6 +249,13 @@ func ssoProject(call zitadelCaller) (string, error) {
 	for _, r := range SSORoles {
 		if !have[r.Key] {
 			missing = append(missing, map[string]any{"key": r.Key, "displayName": r.DisplayName})
+			have[r.Key] = true
+		}
+	}
+	for _, r := range RoleRenames {
+		if have[r.Old] && !have[r.New] {
+			missing = append(missing, map[string]any{"key": r.New, "displayName": r.DisplayName})
+			have[r.New] = true
 		}
 	}
 	if len(missing) > 0 {
@@ -400,6 +418,63 @@ func ssoGrantAdmin(call zitadelCaller, projectID string) error {
 	return call(http.MethodPut, "/management/v1/users/"+userID+"/grants/"+grants.Result[0].ID, map[string]any{"roleKeys": have}, nil)
 }
 
+// grantPage : accès lus par page lors de la migration des rôles renommés.
+const grantPage = 100
+
+// ssoMigrateRenamedRoles ajoute la nouvelle clé de chaque rôle renommé aux accès du projet qui portent l'ancienne.
+// L'ancienne clé est gardée : la retirer couperait les sessions ouvertes et les routes qui l'exigent encore.
+func ssoMigrateRenamedRoles(call zitadelCaller, projectID string) error {
+	for offset := 0; ; offset += grantPage {
+		var grants struct {
+			Result []struct {
+				ID       string   `json:"id"`
+				UserID   string   `json:"userId"`
+				RoleKeys []string `json:"roleKeys"`
+			} `json:"result"`
+		}
+		search := map[string]any{
+			"query":   map[string]any{"offset": offset, "limit": grantPage},
+			"queries": []any{map[string]any{"projectIdQuery": map[string]any{"projectId": projectID}}},
+		}
+		if err := call(http.MethodPost, "/management/v1/users/grants/_search", search, &grants); err != nil {
+			return err
+		}
+		for _, g := range grants.Result {
+			var add []string
+			for _, r := range RoleRenames {
+				if contains(g.RoleKeys, r.Old) && !contains(g.RoleKeys, r.New) {
+					add = append(add, r.New)
+				}
+			}
+			if len(add) == 0 || g.UserID == "" {
+				continue
+			}
+			body := map[string]any{"roleKeys": union(g.RoleKeys, add)}
+			if err := call(http.MethodPut, "/management/v1/users/"+g.UserID+"/grants/"+g.ID, body, nil); err != nil {
+				return err
+			}
+		}
+		if len(grants.Result) < grantPage {
+			return nil
+		}
+	}
+}
+
+// middlewareRoles : rôles qui ont un middleware sso-<rôle> : ceux du projet, plus l'ancienne clé des rôles renommés
+// que la console crée encore (des routes existantes l'exigent pendant la migration).
+func middlewareRoles() []string {
+	var out []string
+	for _, r := range SSORoles {
+		out = append(out, r.Key)
+	}
+	for _, r := range RoleRenames {
+		if contains(out, r.New) {
+			out = append(out, r.Old)
+		}
+	}
+	return out
+}
+
 // ssoMiddlewares : sso-login (connexion par oauth2-proxy), puis par rôle sso-<rôle>-role (403 sans le rôle) et
 // sso-<rôle>, la chaîne à poser sur une route.
 func ssoMiddlewares() []*unstructured.Unstructured {
@@ -415,17 +490,28 @@ func ssoMiddlewares() []*unstructured.Unstructured {
 	out := []*unstructured.Unstructured{mw("sso-login", map[string]any{"forwardAuth": map[string]any{
 		"address": auth, "trustForwardHeader": true, "authResponseHeaders": headers,
 	}})}
-	for _, r := range SSORoles {
+	for _, key := range middlewareRoles() {
 		out = append(out,
-			mw("sso-"+r.Key+"-role", map[string]any{"forwardAuth": map[string]any{
-				"address": auth + "oauth2/auth?allowed_groups=" + r.Key, "trustForwardHeader": true, "authResponseHeaders": headers,
+			mw("sso-"+key+"-role", map[string]any{"forwardAuth": map[string]any{
+				"address": auth + "oauth2/auth?allowed_groups=" + allowedGroups(key), "trustForwardHeader": true, "authResponseHeaders": headers,
 			}}),
-			mw("sso-"+r.Key, map[string]any{"chain": map[string]any{"middlewares": []any{
-				map[string]any{"name": "sso-login"}, map[string]any{"name": "sso-" + r.Key + "-role"},
+			mw("sso-"+key, map[string]any{"chain": map[string]any{"middlewares": []any{
+				map[string]any{"name": "sso-login"}, map[string]any{"name": "sso-" + key + "-role"},
 			}}}),
 		)
 	}
 	return out
+}
+
+// allowedGroups : groupes acceptés par le middleware d'un rôle ; un rôle renommé accepte aussi son ancienne clé, et
+// l'ancien middleware la nouvelle, pour qu'un accès pas encore migré garde la console.
+func allowedGroups(key string) string {
+	for _, r := range RoleRenames {
+		if key == r.New || key == r.Old {
+			return r.New + "," + r.Old
+		}
+	}
+	return key
 }
 
 func contains(list []string, v string) bool {

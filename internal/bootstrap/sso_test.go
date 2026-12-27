@@ -71,7 +71,7 @@ func (z *ssoZitadel) api(_ context.Context, _, _, method, path string, in, out a
 			set(`{}`)
 		} else {
 			keys, _ := json.Marshal(z.grant)
-			set(`{"result":[{"id":"g1","roleKeys":` + string(keys) + `}]}`)
+			set(`{"result":[{"id":"g1","userId":"u1","roleKeys":` + string(keys) + `}]}`)
 		}
 	}
 	return 200, nil
@@ -125,7 +125,7 @@ func TestSSOPrepareConfiguresZitadelOnAFreshInstance(t *testing.T) {
 	if c := z.called("POST /management/v1/projects "); len(c) != 1 || !strings.Contains(c[0], `"projectRoleAssertion":true`) {
 		t.Errorf("project creation = %v", c)
 	}
-	if c := z.called("POST /management/v1/projects/p1/roles/_bulk"); len(c) != 1 || !strings.Contains(c[0], `"portail"`) || !strings.Contains(c[0], `"superadmin"`) {
+	if c := z.called("POST /management/v1/projects/p1/roles/_bulk"); len(c) != 1 || !strings.Contains(c[0], `"portal"`) || !strings.Contains(c[0], `"superadmin"`) {
 		t.Errorf("roles = %v", c)
 	}
 	if c := z.called("POST /management/v1/actions "); len(c) != 1 || !strings.Contains(c[0], "setClaim('groups'") {
@@ -139,14 +139,14 @@ func TestSSOPrepareConfiguresZitadelOnAFreshInstance(t *testing.T) {
 	if c := z.called("POST /management/v1/projects/p1/apps/oidc"); len(c) != 1 || !strings.Contains(c[0], "https://auth.example.org/oauth2/callback") {
 		t.Errorf("oidc app = %v", c)
 	}
-	if c := z.called("POST /management/v1/users/u1/grants"); len(c) != 1 || !strings.Contains(c[0], `"roleKeys":["portail","superadmin"]`) {
+	if c := z.called("POST /management/v1/users/u1/grants"); len(c) != 1 || !strings.Contains(c[0], `"roleKeys":["portal","superadmin"]`) {
 		t.Errorf("admin grant = %v", c)
 	}
 	s := rec.secrets["sso/oauth2-proxy"]
 	if s["client-id"] != "cid" || s["client-secret"] != "csec" || len(s["cookie-secret"]) != 32 {
 		t.Errorf("oauth2-proxy secret = %v (the cookie secret must be 32 bytes)", s)
 	}
-	for _, want := range []string{"Middleware/sso-login", "Middleware/sso-portail-role", "Middleware/sso-portail", "Middleware/sso-superadmin"} {
+	for _, want := range []string{"Middleware/sso-login", "Middleware/sso-portal-role", "Middleware/sso-portal", "Middleware/sso-portail", "Middleware/sso-superadmin"} {
 		if !contains(rec.applied, want) {
 			t.Errorf("%s not applied: %v", want, rec.applied)
 		}
@@ -160,7 +160,7 @@ func TestSSOPrepareKeepsWhatZitadelAlreadyHas(t *testing.T) {
 	in.sleep = func(time.Duration) {}
 	z := &ssoZitadel{
 		project: true, app: true, action: true, actionScript: groupsClaimScript, triggers: []string{"other", "act1"},
-		roles: []string{"portail", "superadmin"}, grant: []string{"portail", "superadmin", "nexus"},
+		roles: []string{"portal", "superadmin"}, grant: []string{"portal", "superadmin", "nexus"},
 	}
 	in.zitadel = z.api
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
@@ -185,7 +185,7 @@ func TestSSOPrepareRepairsADriftedAction(t *testing.T) {
 	in := NewInstaller(rec)
 	in.sleep = func(time.Duration) {}
 	z := &ssoZitadel{project: true, app: true, action: true, actionScript: "old", triggers: []string{"other"},
-		roles: []string{"portail"}, grant: []string{"nexus"}}
+		roles: []string{"portal"}, grant: []string{"nexus"}}
 	in.zitadel = z.api
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -196,14 +196,55 @@ func TestSSOPrepareRepairsADriftedAction(t *testing.T) {
 	if c := z.called("POST /management/v1/flows/2/trigger/4"); len(c) != 1 || !strings.Contains(c[0], `"actionIds":["other","act1"]`) {
 		t.Errorf("trigger 4 must keep the other action: %v", c)
 	}
-	if c := z.called("POST /management/v1/projects/p1/roles/_bulk"); len(c) != 1 || strings.Contains(c[0], `"portail"`) {
+	if c := z.called("POST /management/v1/projects/p1/roles/_bulk"); len(c) != 1 || strings.Contains(c[0], `"portal"`) {
 		t.Errorf("only the missing role is added: %v", c)
 	}
 	if c := z.called("POST /management/v1/projects/p1/apps/a1/oidc_config/_generate_client_secret"); len(c) != 1 {
 		t.Errorf("a lost Secret gets a new client secret: %v", z.calls)
 	}
-	if c := z.called("PUT /management/v1/users/u1/grants/g1"); len(c) != 1 || !strings.Contains(c[0], `"roleKeys":["nexus","portail","superadmin"]`) {
+	if c := z.called("PUT /management/v1/users/u1/grants/g1"); len(c) != 1 || !strings.Contains(c[0], `"roleKeys":["nexus","portal","superadmin"]`) {
 		t.Errorf("grant must keep the roles given by hand: %v", c)
+	}
+}
+
+// Pourquoi : un accès qui porte l'ancienne clé d'un rôle renommé reçoit la nouvelle, sans perdre l'ancienne.
+func TestSSOPrepareMigratesTheRenamedRoles(t *testing.T) {
+	rec := ssoRecorder()
+	in := NewInstaller(rec)
+	in.sleep = func(time.Duration) {}
+	z := &ssoZitadel{project: true, app: true, action: true, actionScript: groupsClaimScript, triggers: []string{"act1"},
+		roles: []string{"portail", "argocd-lecture", "superadmin"}, grant: []string{"argocd-lecture", "portail"}}
+	in.zitadel = z.api
+	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	c := z.called("POST /management/v1/projects/p1/roles/_bulk")
+	if len(c) != 1 || !strings.Contains(c[0], `"key":"portal"`) || !strings.Contains(c[0], `"key":"argocd-read"`) {
+		t.Fatalf("new role keys = %v", c)
+	}
+	c = z.called("PUT /management/v1/users/u1/grants/g1")
+	if len(c) == 0 || !strings.Contains(c[0], `"roleKeys":["argocd-lecture","argocd-read","portail","portal"]`) {
+		t.Fatalf("migrated grant = %v", c)
+	}
+	if c := z.called("POST /management/v1/users/grants/_search"); len(c) < 2 || !strings.Contains(c[0], `"projectIdQuery":{"projectId":"p1"}`) {
+		t.Errorf("grant search = %v", c)
+	}
+}
+
+func TestSSOLegacyMiddlewareAcceptsBothKeys(t *testing.T) {
+	got := map[string]string{}
+	for _, mw := range ssoMiddlewares() {
+		if addr, ok, _ := unstructured.NestedString(mw.Object, "spec", "forwardAuth", "address"); ok {
+			got[mw.GetName()] = addr
+		}
+	}
+	for _, name := range []string{"sso-portal-role", "sso-portail-role"} {
+		if !strings.HasSuffix(got[name], "allowed_groups=portal,portail") {
+			t.Errorf("%s = %q", name, got[name])
+		}
+	}
+	if !strings.HasSuffix(got["sso-superadmin-role"], "allowed_groups=superadmin") {
+		t.Errorf("sso-superadmin-role = %q", got["sso-superadmin-role"])
 	}
 }
 
@@ -243,8 +284,10 @@ func TestSSOPrepareLeavesAnAdoptedZitadelAdminAlone(t *testing.T) {
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if c := z.called("POST /management/v1/users/grants/_search"); len(c) != 0 {
-		t.Errorf("grants read for a missing admin: %v", c)
+	for _, c := range z.called("POST /management/v1/users/grants/_search") {
+		if strings.Contains(c, "userIdQuery") {
+			t.Errorf("grants read for a missing admin: %v", c)
+		}
 	}
 }
 
