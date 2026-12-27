@@ -60,9 +60,11 @@ type Skipped struct {
 	Reason string `json:"reason"`
 }
 
-// ChartSource télécharge un chart ; digest est le sha256 vérifié contre l'index du dépôt.
+// ChartSource télécharge un chart ; digest est le sha256 vérifié contre l'index du dépôt (Fetch) ou contre le
+// fichier <archive>.sha256 publié à côté (FetchRelease, chart joint à une release).
 type ChartSource interface {
 	Fetch(ctx context.Context, repoURL, name, version string) (archive []byte, digest string, err error)
+	FetchRelease(ctx context.Context, url string) (archive []byte, digest string, err error)
 }
 
 // Renderer rend un chart avec ses valeurs et renvoie les images de ses objets.
@@ -110,7 +112,17 @@ func Plan(ctx context.Context, opts Options, charts ChartSource, render Renderer
 	files := map[string][]byte{}
 	for _, mod := range modules {
 		if mod.Chart == "" {
-			m.Skipped = append(m.Skipped, Skipped{Module: mod.Name, Reason: "git source: not available offline yet"})
+			c, archive, err := releaseChart(ctx, mod, req, charts, render)
+			if err != nil {
+				return Manifest{}, nil, err
+			}
+			if archive == nil {
+				m.Skipped = append(m.Skipped, Skipped{Module: mod.Name, Reason: "git source: not available offline yet"})
+				continue
+			}
+			add(c.Images...)
+			files[c.File] = archive
+			m.Charts = append(m.Charts, c)
 			continue
 		}
 		archive, digest, err := charts.Fetch(ctx, mod.RepoURL, mod.Chart, mod.Version)
@@ -142,6 +154,33 @@ func Plan(ctx context.Context, opts Options, charts ChartSource, render Renderer
 	}
 	sort.Strings(m.Images)
 	return m, files, nil
+}
+
+// releaseChart : chart joint à la release d'un module publié par Path (archive nil s'il n'en a pas), rendu avec
+// ses valeurs publiques puis avec celles du registre, qui doivent déplacer toutes ses images vers le registre.
+func releaseChart(ctx context.Context, mod bootstrap.Module, req bootstrap.Request, charts ChartSource, render Renderer) (Chart, []byte, error) {
+	name, version, url, ok := mod.ReleaseChart()
+	if !ok {
+		return Chart{}, nil, nil
+	}
+	archive, digest, err := charts.FetchRelease(ctx, url)
+	if err != nil {
+		return Chart{}, nil, fmt.Errorf("chart %s: %w", mod.Name, err)
+	}
+	values := mod.ReleaseValues(req)
+	release := bootstrap.ApplicationName(mod)
+	found, err := render.Images(archive, values, release, mod.Namespace)
+	if err != nil {
+		return Chart{}, nil, fmt.Errorf("render %s: %w", mod.Name, err)
+	}
+	mirrorReq := req
+	mirrorReq.Registry = MirrorPlaceholder
+	if err := CheckMirrored(render, archive, values, mod.ReleaseValues(mirrorReq), release, mod.Namespace); err != nil {
+		return Chart{}, nil, fmt.Errorf("module %s from the registry: %w", mod.Name, err)
+	}
+	found = append(found, mod.Operands()...)
+	return Chart{Module: mod.Name, Repo: url, Name: name, Version: version, Digest: digest,
+		File: fmt.Sprintf("%s-%s.tgz", name, version), Images: canonicalSorted(found)}, archive, nil
 }
 
 // Create construit le paquet dans le dossier dir (vide ou absent) : charts, images, bundle.json, SHA256SUMS.

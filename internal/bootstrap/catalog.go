@@ -39,6 +39,29 @@ type Module struct {
 	prepare func(ctx context.Context, in *Installer, req Request) error
 	// operands : images lancées par le module hors de son chart (paquet hors ligne).
 	operands []string
+	// releaseChart : chart Helm joint à la release du tag Version de RepoURL, pour un module publié par Path ;
+	// l'installation depuis le registre de l'organisation (paquet hors ligne) passe par lui, avec releaseValues.
+	releaseChart  string
+	releaseValues func(req Request) map[string]any
+}
+
+// ReleaseChart renvoie le chart joint à la release du module (nom, version sans « v », adresse de l'archive) ;
+// ok est faux si le module n'en publie pas.
+func (m Module) ReleaseChart() (name, version, url string, ok bool) {
+	if m.releaseChart == "" {
+		return "", "", "", false
+	}
+	version = strings.TrimPrefix(m.Version, "v")
+	url = strings.TrimSuffix(m.RepoURL, ".git") + "/releases/download/" + m.Version + "/" + m.releaseChart + "-" + version + ".tgz"
+	return m.releaseChart, version, url, true
+}
+
+// ReleaseValues renvoie les valeurs du chart de release pour la demande (images du registre s'il y en a un).
+func (m Module) ReleaseValues(req Request) map[string]any {
+	if m.releaseValues == nil {
+		return map[string]any{}
+	}
+	return m.releaseValues(req)
 }
 
 // Request est une demande de bootstrap signée : modules du catalogue, domaine et émetteur de certificats.
@@ -159,6 +182,7 @@ var catalog = []Module{
 		Namespace: operatorNamespace, MemoryBytes: 256 * mi,
 		Requires: []string{"zitadel"}, NeedsDomain: true,
 		kustomize: operatorKustomize, prepare: operatorPrepare,
+		releaseChart: "devzone-org-operator", releaseValues: operatorChartValues,
 	},
 }
 

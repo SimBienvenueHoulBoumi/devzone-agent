@@ -172,7 +172,10 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	if req.Registry != "" {
 		for _, m := range req.Modules {
 			if m.Path != "" {
-				return fmt.Errorf("module %s: git source, not available from the registry yet", m.Name)
+				if _, _, _, ok := m.ReleaseChart(); !ok {
+					return fmt.Errorf("module %s: git source, not available from the registry yet", m.Name)
+				}
+				continue
 			}
 			if _, err := MirrorValues(m, req.Registry); err != nil {
 				return err
@@ -371,7 +374,14 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 			source["kustomize"] = m.kustomize(req)
 		}
 	}
+	// Module publié par Path mais installé depuis le registre : son chart de release, poussé par le paquet.
+	if name, version, _, ok := m.ReleaseChart(); ok && req.Registry != "" {
+		source = map[string]any{"repoURL": ChartRepository(req.Registry), "chart": name, "targetRevision": version}
+	}
 	values := ModuleValues(m, req)
+	if _, _, _, ok := m.ReleaseChart(); ok && req.Registry != "" {
+		values = MergeValues(values, m.ReleaseValues(req))
+	}
 	if req.Registry != "" && m.Path == "" {
 		// Pourquoi : Run a déjà vérifié que mirror.yaml couvre ce module à cette version.
 		if mirror, err := MirrorValues(m, req.Registry); err == nil {
