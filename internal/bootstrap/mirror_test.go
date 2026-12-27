@@ -70,18 +70,42 @@ func TestTheRegistryNeverComesFromASignedInstruction(t *testing.T) {
 	}
 }
 
-func TestRunRefusesAGitModuleFromTheRegistry(t *testing.T) {
+func TestRunRefusesAGitModuleWithoutReleaseChartFromTheRegistry(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
 	if err := in.SetRegistry(testRegistry); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := lookup("devzone-org-operator")
+	m.releaseChart = ""
 	if err := in.Run(context.Background(), Request{Modules: []Module{m}}); err == nil || !strings.Contains(err.Error(), "git source") {
 		t.Errorf("err = %v", err)
 	}
 	if len(rec.applied) != 0 {
 		t.Errorf("applied before refusing: %v", rec.applied)
+	}
+}
+
+// Pourquoi : hors ligne, l'opérateur vient de son chart de release poussé dans le registre, image comprise.
+func TestApplicationInstallsTheOperatorChartFromTheRegistry(t *testing.T) {
+	m, _ := lookup("devzone-org-operator")
+	app := Application(m, Request{Domain: "example.org", Registry: testRegistry})
+	src, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
+	_, version, _, _ := m.ReleaseChart()
+	if src["repoURL"] != ChartRepository(testRegistry) || src["chart"] != "devzone-org-operator" || src["targetRevision"] != version {
+		t.Fatalf("source = %v", src)
+	}
+	if _, ok := src["path"]; ok {
+		t.Errorf("git path kept: %v", src)
+	}
+	values, _, _ := unstructured.NestedMap(src, "helm", "valuesObject")
+	if values["image"] != MirrorImage(testRegistry, operatorImage+":"+m.Version) || values["zitadelHost"] != "zitadel.example.org" {
+		t.Errorf("values = %v", values)
+	}
+	// Sans registre : manifestes kustomize du dépôt git, comme avant.
+	src, _, _ = unstructured.NestedMap(Application(m, Request{Domain: "example.org"}).Object, "spec", "source")
+	if src["path"] != "config/default" || src["repoURL"] != operatorRepo {
+		t.Errorf("online source = %v", src)
 	}
 }
 

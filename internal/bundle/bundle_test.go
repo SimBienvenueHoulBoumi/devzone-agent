@@ -103,6 +103,13 @@ func (f *fakeCharts) Fetch(_ context.Context, _, name, version string) ([]byte, 
 	return []byte("chart " + name), "digest-" + name, nil
 }
 
+func (f *fakeCharts) FetchRelease(_ context.Context, url string) ([]byte, string, error) {
+	f.fetched = append(f.fetched, url)
+	name := strings.TrimSuffix(url[strings.LastIndex(url, "/")+1:], ".tgz")
+	name = name[:strings.LastIndex(name, "-")]
+	return []byte("chart " + name), "digest-" + name, nil
+}
+
 type fakeRenderer struct{}
 
 func (fakeRenderer) Images(archive []byte, values map[string]any, release, _ string) ([]string, error) {
@@ -141,11 +148,31 @@ func TestPlanListsChartsOperandsAndPlatformImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Skipped) != 1 || m.Skipped[0].Module != "devzone-org-operator" {
+	if len(m.Skipped) != 0 {
 		t.Errorf("skipped = %v", m.Skipped)
 	}
-	if len(files) != 3 || len(m.Charts) != 3 {
+	if len(files) != 4 || len(m.Charts) != 4 {
 		t.Errorf("charts %v files %d", m.Charts, len(files))
+	}
+	// L'opérateur (source git) vient du chart joint à sa release, à la version épinglée sans « v ».
+	var version, url string
+	for _, mod := range bootstrap.Catalog() {
+		if mod.Name == "devzone-org-operator" {
+			_, version, url, _ = mod.ReleaseChart()
+		}
+	}
+	var found bool
+	for _, c := range m.Charts {
+		if c.Module == "devzone-org-operator" {
+			found = c.Name == "devzone-org-operator" && c.Version == version && c.Repo == url &&
+				c.File == "devzone-org-operator-"+version+".tgz" && !strings.HasPrefix(version, "v")
+		}
+	}
+	if !found || !slices.Contains(charts.fetched, url) {
+		t.Errorf("operator chart = %v (fetched %v)", m.Charts, charts.fetched)
+	}
+	if !strings.HasPrefix(url, "https://github.com/SimBienvenueHoulBoumi/devzone-org-operator/releases/download/v") {
+		t.Errorf("release url = %s", url)
 	}
 	for _, want := range []string{
 		"example.org/zitadel:1",
@@ -259,6 +286,35 @@ func TestHTTPChartsChecksTheDigest(t *testing.T) {
 	}
 	if _, _, err := h.Fetch(context.Background(), "oci://registry/charts", "good", "1.0.0"); err == nil {
 		t.Error("oci accepted")
+	}
+}
+
+func TestHTTPChartsChecksTheReleaseChecksum(t *testing.T) {
+	chart := []byte("archive")
+	sum := sha256.Sum256(chart)
+	digest := hex.EncodeToString(sum[:])
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/good.tgz", "/bad.tgz", "/nosum.tgz":
+			w.Write(chart)
+		case "/good.tgz.sha256":
+			io.WriteString(w, digest+"  good.tgz\n")
+		case "/bad.tgz.sha256":
+			io.WriteString(w, strings.Repeat("0", 64)+"  bad.tgz\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	h := HTTPCharts{Client: srv.Client()}
+	got, d, err := h.FetchRelease(context.Background(), srv.URL+"/good.tgz")
+	if err != nil || !bytes.Equal(got, chart) || d != digest {
+		t.Fatalf("good: %v %q", err, d)
+	}
+	for _, name := range []string{"bad", "nosum"} {
+		if _, _, err := h.FetchRelease(context.Background(), srv.URL+"/"+name+".tgz"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }
 

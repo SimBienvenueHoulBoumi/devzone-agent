@@ -93,6 +93,16 @@ func operatorKustomize(req Request) map[string]any {
 	}
 }
 
+// operatorChartValues : valeurs du chart de release de l'opérateur (installation depuis le registre) : même image
+// et mêmes adresses de Zitadel que operatorKustomize.
+func operatorChartValues(req Request) map[string]any {
+	return map[string]any{
+		"image":       req.Image(operatorImage + ":" + pinned("devzone-org-operator")),
+		"zitadelUrl":  zitadelInternalURL,
+		"zitadelHost": req.Host("zitadel"),
+	}
+}
+
 var errZitadelNotReady = errors.New("zitadel not ready")
 
 // operatorPrepare crée, une seule fois, le compte machine de l'opérateur (lecture seule sur l'instance) et range
