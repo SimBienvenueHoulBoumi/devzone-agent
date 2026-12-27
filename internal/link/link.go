@@ -61,6 +61,10 @@ type Config struct {
 		Start(ctx context.Context, req bootstrap.Request) error
 		Remove(ctx context.Context, module bootstrap.Module) error
 	}
+	// Updater moves the agent to another version on a signed upgrade instruction (#222); when nil, it is refused.
+	Updater interface {
+		Upgrade(ctx context.Context, version string) error
+	}
 	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
 	// Empty (legacy), no instruction is accepted: the link stays heartbeat-only.
 	SigningPublicKey string
