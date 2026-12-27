@@ -88,6 +88,8 @@ type heartbeat struct {
 	Profile *cluster.Profile `json:"profile,omitempty"`
 	// Base is the state of the devzone base: opt-in, bootstrap phase and Argo CD Applications (#29).
 	Base *bootstrap.Status `json:"base,omitempty"`
+	// Health : pression des nœuds, OOMKilled et évictions récents (#217) ; absent si les pods n'ont pu être lus.
+	Health *cluster.Health `json:"health,omitempty"`
 }
 
 // New validates Config and prepares the link. The platform's HTTP(S) URL
@@ -216,6 +218,7 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mut
 		Nodes:        snap.Nodes,
 		AgentVersion: l.cfg.AgentVersion,
 		Profile:      snap.Profile,
+		Health:       snap.Health,
 	}
 	if l.cfg.Base != nil {
 		hb.Base = l.cfg.Base.Status(ctx)
