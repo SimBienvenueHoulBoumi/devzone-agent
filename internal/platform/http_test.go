@@ -23,11 +23,11 @@ func TestNewHTTPClientTrustsCAFile(t *testing.T) {
 
 	client, err := NewHTTPClient(caPath)
 	if err != nil {
-		t.Fatalf("NewHTTPClient : %v", err)
+		t.Fatalf("NewHTTPClient: %v", err)
 	}
 	resp, err := client.Get(srv.URL)
 	if err != nil {
-		t.Fatalf("GET avec CA_FILE : %v", err)
+		t.Fatalf("GET with CA_FILE: %v", err)
 	}
 	resp.Body.Close()
 }
@@ -39,10 +39,10 @@ func TestNewHTTPClientMissingCAFile(t *testing.T) {
 
 	client, err := NewHTTPClient(caPath)
 	if err != nil {
-		t.Fatalf("CA_FILE absent ne doit pas être une erreur : %v", err)
+		t.Fatalf("a missing CA_FILE must not be an error: %v", err)
 	}
 	if client == nil {
-		t.Fatal("client nul pour un CA_FILE absent")
+		t.Fatal("nil client for a missing CA_FILE")
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -51,7 +51,7 @@ func TestNewHTTPClientMissingCAFile(t *testing.T) {
 	defer srv.Close()
 	resp, err := client.Get(srv.URL)
 	if err != nil {
-		t.Fatalf("GET avec CA_FILE absent : %v", err)
+		t.Fatalf("GET with a missing CA_FILE: %v", err)
 	}
 	resp.Body.Close()
 }
@@ -66,21 +66,21 @@ func TestNewHTTPClientWithoutCAFileRejectsPrivateCA(t *testing.T) {
 
 	client, err := NewHTTPClient("")
 	if err != nil {
-		t.Fatalf("NewHTTPClient : %v", err)
+		t.Fatalf("NewHTTPClient: %v", err)
 	}
 	resp, err := client.Get(srv.URL)
 	if err == nil {
 		resp.Body.Close()
-		t.Fatal("échec de vérification TLS attendu sans CA_FILE")
+		t.Fatal("TLS verification failure expected without CA_FILE")
 	}
 }
 
 func TestNewHTTPClientRejectsInvalidCAFile(t *testing.T) {
 	caPath := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caPath, []byte("pas un certificat"), 0o600); err != nil {
+	if err := os.WriteFile(caPath, []byte("not a certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewHTTPClient(caPath); err == nil {
-		t.Fatal("erreur attendue pour un CA_FILE sans certificat")
+		t.Fatal("error expected for a CA_FILE without certificate")
 	}
 }
