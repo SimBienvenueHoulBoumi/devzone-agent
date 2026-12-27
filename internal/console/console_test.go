@@ -81,7 +81,23 @@ func TestObjectsRenderTheConsoleFromThePinnedImages(t *testing.T) {
 		}
 	}
 	find(t, objs, "ClusterRole", "sentinel-lecture")
-	find(t, objs, "Role", "sentinel-configuration")
+	role := find(t, objs, "Role", "sentinel-configuration")
+	// Mise à jour à la demande : lecture des versions disponibles et de ses deux déploiements, rien d'autre.
+	rules, _ := role.Object["rules"].([]any)
+	var deployRules int
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if fmt.Sprint(rule["resources"]) != "[deployments]" {
+			continue
+		}
+		deployRules++
+		if fmt.Sprint(rule["resourceNames"]) != "[sentinel sentinel-web]" || fmt.Sprint(rule["verbs"]) != "[get patch]" {
+			t.Errorf("deployment rule too wide: %v", rule)
+		}
+	}
+	if deployRules != 1 {
+		t.Errorf("deployment rules = %d, want 1", deployRules)
+	}
 }
 
 func TestValidateRefusesValuesThatWouldEscapeTheTemplate(t *testing.T) {
