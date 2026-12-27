@@ -26,18 +26,18 @@ func TestSnapshot(t *testing.T) {
 
 	snap, err := NewCollector(client).Snapshot(context.Background())
 	if err != nil {
-		t.Fatalf("Snapshot : %v", err)
+		t.Fatalf("Snapshot: %v", err)
 	}
 	if snap.KubeVersion != "v1.31.2" {
 		t.Errorf("KubeVersion = %q", snap.KubeVersion)
 	}
 	want := []Node{{Name: "n1", Ready: true}, {Name: "n2", Ready: false}}
 	if len(snap.Nodes) != len(want) {
-		t.Fatalf("Nodes = %+v, attendu %+v", snap.Nodes, want)
+		t.Fatalf("Nodes = %+v, want %+v", snap.Nodes, want)
 	}
 	for i := range want {
 		if snap.Nodes[i] != want[i] {
-			t.Errorf("Nodes[%d] = %+v, attendu %+v", i, snap.Nodes[i], want[i])
+			t.Errorf("Nodes[%d] = %+v, want %+v", i, snap.Nodes[i], want[i])
 		}
 	}
 }
@@ -48,9 +48,9 @@ func TestSnapshotNoNodesIsEmptyNotNil(t *testing.T) {
 
 	snap, err := NewCollector(client).Snapshot(context.Background())
 	if err != nil {
-		t.Fatalf("Snapshot : %v", err)
+		t.Fatalf("Snapshot: %v", err)
 	}
 	if snap.Nodes == nil || len(snap.Nodes) != 0 {
-		t.Errorf("Nodes = %#v, attendu une liste vide non nil", snap.Nodes)
+		t.Errorf("Nodes = %#v, want a non-nil empty list", snap.Nodes)
 	}
 }
