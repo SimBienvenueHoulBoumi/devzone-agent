@@ -238,7 +238,8 @@ func TestReporterStatus(t *testing.T) {
 	app := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 		"metadata": map[string]any{"name": "devzone-traefik", "namespace": ArgoNamespace, "labels": map[string]any{ModuleLabel: "traefik"}},
-		"status":   map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": "Healthy"}},
+		"status": map[string]any{"sync": map[string]any{"status": "Synced"}, "health": map[string]any{"status": "Healthy"},
+			"summary": map[string]any{"externalURLs": []any{"http://traefik.example.org/", "https://traefik.example.org/"}}},
 	}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{appResource: "ApplicationList"}, app)
@@ -248,7 +249,8 @@ func TestReporterStatus(t *testing.T) {
 	if !st.Allowed || st.Phase != PhaseDone || len(st.Modules) != 1 {
 		t.Fatalf("status = %+v", st)
 	}
-	if m := st.Modules[0]; m.Name != "traefik" || m.Sync != "Synced" || m.Health != "Healthy" {
+	// L'adresse publique : la première en https parmi celles qu'Argo CD tire des Ingress du module.
+	if m := st.Modules[0]; m.Name != "traefik" || m.Sync != "Synced" || m.Health != "Healthy" || m.URL != "https://traefik.example.org/" {
 		t.Errorf("module = %+v", m)
 	}
 	// The opt-in is cached for a minute, then read again.
@@ -259,6 +261,21 @@ func TestReporterStatus(t *testing.T) {
 	r.now = func() time.Time { return time.Now().Add(allowedCacheFor) }
 	if r.Allowed(context.Background()) {
 		t.Error("opt-in not re-read after allowedCacheFor")
+	}
+}
+
+func TestModuleURLIgnoresPlainHTTPAndOverlongAddresses(t *testing.T) {
+	app := func(urls ...any) map[string]any {
+		return map[string]any{"status": map[string]any{"summary": map[string]any{"externalURLs": urls}}}
+	}
+	if got := moduleURL(app("http://a.example.org/")); got != "" {
+		t.Errorf("plain http reported: %q", got)
+	}
+	if got := moduleURL(app("https://" + strings.Repeat("a", maxModuleURL) + ".org/")); got != "" {
+		t.Errorf("overlong address reported")
+	}
+	if got := moduleURL(map[string]any{}); got != "" {
+		t.Errorf("no summary: %q", got)
 	}
 }
 
