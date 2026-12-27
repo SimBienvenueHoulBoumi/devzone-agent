@@ -32,4 +32,4 @@ helm template argocd "$work/chart.tgz" \
   echo "# Généré par tools/render-argocd.sh : chart argo-cd ${CHART_VERSION} (sha256 ${CHART_DIGEST}). Ne pas modifier à la main."
   cat "$work/argocd.yaml"
 } >"$OUT"
-echo "écrit : $OUT ($(wc -c <"$OUT") octets)"
+echo "written: $OUT ($(wc -c <"$OUT") bytes)"
