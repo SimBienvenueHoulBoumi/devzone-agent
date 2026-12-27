@@ -24,6 +24,8 @@ type Snapshot struct {
 	Nodes       []Node
 	// Profile : profil du cluster (#28), nil s'il n'a jamais pu être lu.
 	Profile *Profile
+	// Health : pression des nœuds, OOMKilled et évictions récents ; nil si les pods n'ont pas pu être lus.
+	Health *Health
 }
 
 // Collector interroge l'API Kubernetes pour produire un Snapshot.
@@ -53,11 +55,16 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	for _, n := range list.Items {
 		nodes = append(nodes, Node{Name: n.Name, Ready: isReady(n)})
 	}
-	return Snapshot{
+	snap := Snapshot{
 		KubeVersion: info.GitVersion,
 		Nodes:       nodes,
 		Profile:     c.profile(ctx, list.Items, info.GitVersion),
-	}, nil
+	}
+	// Pourquoi ne pas échouer : sans les pods, le message de vie reste utile ; la santé manque seulement.
+	if pods, err := c.client.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{}); err == nil {
+		snap.Health = health(list.Items, pods.Items, c.now(), healthDefaults)
+	}
+	return snap, nil
 }
 
 // isReady indique si la condition Ready du nœud vaut True.
