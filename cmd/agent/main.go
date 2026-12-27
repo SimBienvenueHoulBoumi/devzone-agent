@@ -23,6 +23,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/link"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/platform"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/register"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/selfupdate"
 )
 
 // version is set at build time (ko: -X main.version=<tag>).
@@ -31,6 +32,9 @@ var version = "dev"
 const (
 	retryInitial = time.Second
 	retryMax     = 60 * time.Second
+	// Déploiement et conteneur de l'agent, tels que deploy/devzone-agent.yaml les nomme.
+	agentDeployment = "devzone-agent"
+	agentContainer  = "agent"
 )
 
 func main() {
@@ -110,6 +114,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Collector:          collector,
 		InventoryCollector: inventoryCollector,
 		Base:               base,
+		Updater:            selfupdate.New(clientset, cfg.PodNamespace, agentDeployment, agentContainer),
 		SigningPublicKey:   identity.SigningPublicKey,
 		Logger:             logger,
 	})

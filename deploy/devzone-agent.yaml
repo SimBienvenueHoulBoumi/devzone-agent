@@ -62,7 +62,8 @@ subjects:
     name: devzone-agent
     namespace: devzone-agent
 ---
-# Écriture limitée au seul Secret de l'agent (rangement de l'identité).
+# Écriture limitée au seul Secret de l'agent (rangement de l'identité) et à son propre déploiement (mise à jour
+# demandée depuis la console, #222).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -73,6 +74,10 @@ rules:
     resources: ["secrets"]
     resourceNames: ["devzone-agent"]
     verbs: ["get", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["devzone-agent"]
+    verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

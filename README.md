@@ -66,6 +66,9 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
   (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
 - **Instruction `remove-module`** : paramètre signé `module=harbor` (catalogue seul).
+- **Instruction `upgrade`** : paramètre signé `version=vX.Y.Z` ; l'agent change seulement le tag de sa propre image
+  (même registre, paquet hors ligne compris) et redémarre. Droits : `get` et `patch` sur le seul déploiement
+  `devzone-agent`. Refus : `invalid_version`, `failed`. Une mise à jour ne se lance que depuis la console.
   L'agent supprime l'Application `devzone-harbor` ; le finalizer d'Argo CD retire
   ensuite les ressources du module. Mêmes refus que `bootstrap` ; une Application
   déjà absente est acceptée.

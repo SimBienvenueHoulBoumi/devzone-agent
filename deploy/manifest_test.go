@@ -98,6 +98,8 @@ func TestManifestRBACIsLimitedToReads(t *testing.T) {
 
 	wantRole := []manifestRule{
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"devzone-agent"}, Verbs: []string{"get", "update"}},
+		// Mise à jour demandée depuis la console (#222) : son propre déploiement seulement.
+		{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, ResourceNames: []string{"devzone-agent"}, Verbs: []string{"get", "patch"}},
 	}
 	if !reflect.DeepEqual(role.Rules, wantRole) {
 		t.Errorf("Role rules = %+v, want %+v", role.Rules, wantRole)

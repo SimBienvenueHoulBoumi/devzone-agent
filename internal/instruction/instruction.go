@@ -25,6 +25,10 @@ const (
 	ActionRemoveModule = "remove-module"
 	// TypeRemoveModule is the remove-module response type.
 	TypeRemoveModule = "remove-module"
+	// ActionUpgrade asks the agent to move its own deployment to another version (#222); its params name it.
+	ActionUpgrade = "upgrade"
+	// TypeUpgrade is the upgrade response type.
+	TypeUpgrade = "upgrade"
 	// MaxParams bounds the signed parameters of an instruction.
 	MaxParams = 1024
 	// MaxTTL bounds an instruction's validity: a signed instruction must not stay usable indefinitely.
@@ -118,7 +122,7 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory, ActionBootstrap, ActionRemoveModule:
+	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade:
 	default:
 		return ErrUnsupportedAction
 	}
