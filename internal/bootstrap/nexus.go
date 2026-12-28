@@ -1,27 +1,175 @@
 package bootstrap
 
-import "context"
+import (
+	"context"
+	"fmt"
 
-// nexusPrepare crée le namespace et le mot de passe root de Nexus (lu par le Job de configuration du chart).
-func nexusPrepare(ctx context.Context, in *Installer, _ Request) error {
-	if err := in.cluster.EnsureNamespace(ctx, "nexus"); err != nil {
-		return err
-	}
-	_, err := in.ensureSecret(ctx, secretSpec{"nexus", "nexus-root", "Opaque", func() (map[string]string, error) {
-		p, err := strongPassword()
-		return map[string]string{"password": p}, err
-	}})
-	return err
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const (
+	nexusNamespace = "nexus"
+	// nexusService : Service du chart (release devzone-nexus) ; son Ingress porte le même nom.
+	nexusService = "devzone-nexus-nexus3"
+	nexusPort    = 8081
+	// nexusIdentityHeader : identifiant Zitadel posé par le SSO, cru par Nexus (realm Rut Auth). Effacé à l'entrée
+	// de toutes les routes : il ne doit jamais venir du client.
+	nexusIdentityHeader = "X-Auth-Request-User"
+	// nexusStrip et nexusAccess : middlewares qui efface l'en-tête, et qui exige l'un des rôles de Nexus.
+	nexusStrip, nexusAccess = "strip-identity", "sso-nexus-access"
+	// nexusLinked : ConfigMap posée une fois Nexus placé derrière le SSO ; KeepAccess règle alors sa connexion.
+	nexusLinked = "devzone-sso"
+)
+
+// nexusRoles : rôle de la plateforme et rôle Nexus correspondant ; le premier porté l'emporte.
+var nexusRoles = []struct {
+	serviceRole
+	nexus string
+}{
+	{serviceRole{"nexus", "Nexus"}, "nx-admin"},
+	// nx-anonymous : parcourir, chercher et télécharger dans tous les dépôts, sans rien modifier.
+	{serviceRole{"nexus-read", "Nexus (read only)"}, "nx-anonymous"},
 }
 
-// nexusValues : stockage persistant, mot de passe root généré, ingress Traefik sous le domaine.
-func nexusValues(req Request) map[string]any {
+// nexusPrepare crée le namespace et le mot de passe root de Nexus (lu par le Job de configuration du chart), puis
+// place l'interface derrière le SSO quand il y en a un.
+func nexusPrepare(ctx context.Context, in *Installer, req Request) error {
+	if err := in.cluster.EnsureNamespace(ctx, nexusNamespace); err != nil {
+		return err
+	}
+	if _, err := in.ensureSecret(ctx, secretSpec{nexusNamespace, "nexus-root", "Opaque", func() (map[string]string, error) {
+		p, err := strongPassword()
+		return map[string]string{"password": p}, err
+	}}); err != nil {
+		return err
+	}
+	if !req.hasSSO() || req.TLSIssuer() == "" {
+		return nil
+	}
+	err := in.nexusBehindSSO(ctx, req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		_, linked, readErr := in.cluster.GetConfigMap(ctx, nexusNamespace, nexusLinked)
+		if readErr != nil {
+			return readErr
+		}
+		if linked {
+			return fmt.Errorf("%w: %v", errKeepInstalled, err)
+		}
+		in.warn("nexus", "single sign-on not set up, local sign-in only: "+err.Error())
+		return nil
+	}
+	in.override("nexus", func(r Request) map[string]any { return nexusValuesWith(r, true) })
+	return nil
+}
+
+// nexusBehindSSO crée les rôles et les routes. Nexus ne croit l'en-tête d'identité que plus tard (syncNexusAccess),
+// quand toutes ses routes l'effacent.
+func (in *Installer) nexusBehindSSO(ctx context.Context, req Request) error {
+	roles, keys := make([]serviceRole, 0, len(nexusRoles)), ""
+	for _, r := range nexusRoles {
+		roles = append(roles, r.serviceRole)
+		if keys != "" {
+			keys += ","
+		}
+		keys += r.Key
+	}
+	if err := in.ensureServiceRoles(ctx, req, roles...); err != nil {
+		return err
+	}
+	objs := append(accessMiddlewares(req.ssoNS(), nexusAccess, keys), nexusRoutes(req)...)
+	for _, o := range objs {
+		if err := in.applyCR(ctx, o); err != nil {
+			return fmt.Errorf("%s %s: %w", o.GetKind(), o.GetName(), err)
+		}
+	}
+	if err := in.saveAccess(ctx, req); err != nil {
+		return err
+	}
+	return in.cluster.Apply(ctx, nexusObject("v1", "ConfigMap", nexusLinked, map[string]any{"data": map[string]any{"header": nexusIdentityHeader}}))
+}
+
+func nexusObject(apiVersion, kind, name string, fields map[string]any) *unstructured.Unstructured {
+	obj := map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{"name": name, "namespace": nexusNamespace, "labels": map[string]any{ManagedLabel: "true"}},
+	}
+	for k, v := range fields {
+		obj[k] = v
+	}
+	return &unstructured.Unstructured{Object: obj}
+}
+
+// nexusUIMiddlewares : en-tête effacé puis connexion et rôle exigés, pour l'interface.
+func nexusUIMiddlewares(req Request) string {
+	return nexusNamespace + "-" + nexusStrip + "@kubernetescrd," + req.ssoNS() + "-" + nexusAccess + "@kubernetescrd"
+}
+
+// nexusRoutes : effacement de l'en-tête, routes hors du chart et accès réseau.
+// Les outils de build et l'API ne savent pas se connecter par un navigateur : pas de SSO, Nexus y applique ses
+// propres comptes. Leurs chemins, plus longs, passent avant « / » (route du chart).
+func nexusRoutes(req Request) []*unstructured.Unstructured {
+	ingress := func(name, middlewares string, paths ...string) *unstructured.Unstructured {
+		var list []any
+		for _, p := range paths {
+			list = append(list, map[string]any{"path": p, "pathType": "Prefix", "backend": map[string]any{
+				"service": map[string]any{"name": nexusService, "port": map[string]any{"name": "http"}},
+			}})
+		}
+		host := req.Host("nexus")
+		o := nexusObject("networking.k8s.io/v1", "Ingress", name, map[string]any{"spec": map[string]any{
+			"ingressClassName": IngressClass,
+			"rules":            []any{map[string]any{"host": host, "http": map[string]any{"paths": list}}},
+			"tls":              []any{map[string]any{"hosts": []any{host}, "secretName": "nexus-tls"}},
+		}})
+		o.SetAnnotations(map[string]string{"traefik.ingress.kubernetes.io/router.middlewares": middlewares})
+		return o
+	}
+	from := func(namespace string) map[string]any {
+		return map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": namespace}}}
+	}
+	return []*unstructured.Unstructured{
+		nexusObject("traefik.io/v1alpha1", "Middleware", nexusStrip, map[string]any{"spec": map[string]any{
+			"headers": map[string]any{"customRequestHeaders": map[string]any{nexusIdentityHeader: ""}},
+		}}),
+		ingress("nexus-api", nexusNamespace+"-"+nexusStrip+"@kubernetescrd", "/repository", "/service/rest", "/v2"),
+		// Appels internes de l'interface : derrière le SSO comme elle.
+		ingress("nexus-ui-internal", nexusUIMiddlewares(req), "/service/rest/internal"),
+		// Seconde barrière : un pod qui joindrait Nexus sans passer par Traefik pourrait écrire l'en-tête lui-même.
+		nexusObject("networking.k8s.io/v1", "NetworkPolicy", "nexus-ingress", map[string]any{"spec": map[string]any{
+			"podSelector": map[string]any{},
+			"policyTypes": []any{"Ingress"},
+			"ingress":     []any{map[string]any{"from": []any{from(traefikNamespace), from(nexusNamespace), from("devzone-agent")}}},
+		}}),
+	}
+}
+
+// nexusValues : valeurs sans SSO (rendu du catalogue).
+func nexusValues(req Request) map[string]any { return nexusValuesWith(req, false) }
+
+// nexusValuesWith : stockage persistant, mot de passe root généré, ingress Traefik sous le domaine ; avec sso,
+// l'interface exige la connexion et l'un des rôles de Nexus.
+func nexusValuesWith(req Request, sso bool) map[string]any {
 	host := req.Host("nexus")
 	annotations, tls := ingressTLS(req, host, "nexus-tls")
+	roles := []string{}
+	if sso {
+		annotations["traefik.ingress.kubernetes.io/router.middlewares"] = nexusUIMiddlewares(req)
+		for _, r := range nexusRoles {
+			roles = append(roles, r.Key)
+		}
+	}
+	portalLink(annotations, "Nexus", "Maven, npm and PyPI libraries", roles...)
 	return map[string]any{
 		"persistence":  map[string]any{"enabled": true, "size": "20Gi"},
 		"rootPassword": map[string]any{"secret": "nexus-root", "key": "password"},
-		"config":       map[string]any{"enabled": true},
+		// Pourquoi un hook : Kubernetes supprime ce Job 10 min après sa fin ; suivi comme une ressource ordinaire, il
+		// manquerait et Argo CD le relancerait sans fin. Un hook ne tourne qu'à chaque synchronisation.
+		"config": map[string]any{"enabled": true, "job": map[string]any{"annotations": map[string]any{
+			"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation",
+		}}},
 		"ingress": map[string]any{
 			"enabled": true, "ingressClassName": IngressClass, "annotations": annotations,
 			"hosts": []any{host}, "tls": tls,

@@ -107,11 +107,29 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   `kubectl -n zitadel get secret zitadel-admin`, `kubectl -n nexus get secret nexus-root`
   `kubectl -n monitoring get secret grafana-admin` et `kubectl -n gitlab get secret gitlab-root`
   (GitLab sous `gitlab.<domaine>`, clonage en HTTPS, premier démarrage jusqu'à 20 min).
-  Avec zitadel et `issuer=selfsigned`, GitLab propose aussi la connexion par Zitadel : l'agent
-  crée le projet et l'application OIDC « gitlab » (identifiants dans `gitlab/gitlab-oidc`), le
-  pod résout `zitadel.<domaine>` vers le Service Traefik (hostAliases) et tient pour sûre la CA
-  `devzone-ca`. Les comptes créés ainsi restent bloqués jusqu'à leur validation par l'admin root. Pour l'opérateur d'organisations,
-  l'agent attend le jeton `iam-admin-pat` écrit par le chart Zitadel (12 min au plus),
+  Avec Zitadel (demandé ou déjà installé) et un émetteur (`issuer=selfsigned` ou un ClusterIssuer adopté),
+  GitLab se connecte par Zitadel : l'agent crée le projet et l'application OIDC « gitlab » (identifiants dans
+  `gitlab/gitlab-oidc`), le pod résout `zitadel.<domaine>` vers le Service Traefik (hostAliases) et tient pour
+  sûre l'autorité de son propre certificat. Avec un SSO, l'accès exige le rôle `gitlab-user` du projet `devzone` :
+  Zitadel refuse la connexion sans lui (projet dédié « gitlab », où l'agent recopie les porteurs du rôle), et
+  Traefik le vérifie aussi au retour de connexion (Git, l'API et les runners n'y passent pas) ; les
+  superadmins le reçoivent à la création du rôle, et la page de connexion mène droit à Zitadel.
+  Pannes : Zitadel injoignable, GitLab s'installe avec sa connexion locale, le module porte un avertissement et
+  l'agent réessaie (5 min à 1 h) ; un GitLab déjà relié est laissé tel quel. Secours :
+  `https://gitlab.<domaine>/users/sign_in?auto_sign_in=false` (compte root). L'ancienne configuration reste dans
+  `gitlab/gitlab-omnibus`, clé `config.previous`.
+  Nexus CE n'a pas d'OIDC : son interface passe derrière le SSO (rôles `nexus`, administration, et `nexus-read`,
+  lecture seule), qui transmet l'identifiant Zitadel dans un en-tête cru par Nexus (Rut Auth). Cet en-tête est
+  effacé sur toutes les routes, Nexus n'est joignable que par Traefik (NetworkPolicy), et rien n'est activé avant
+  la version 3.98.0 (CVE-2026-113374). `/repository`, `/service/rest` et `/v2` restent sans SSO : Maven, npm et
+  Docker gardent les comptes propres à Nexus.
+  Accès : toutes les minutes, l'agent applique à GitLab et Nexus les rôles donnés ou retirés dans la console
+  (comptes Nexus créés, modifiés ou désactivés, jamais supprimés ; `admin` et les comptes de CI ne sont pas
+  touchés). Si Zitadel ne répond pas ou répond à moitié, rien ne change. Une session GitLab déjà ouverte dure
+  jusqu'à son expiration.
+  L'émetteur, le SSO et le Service de Zitadel choisis avec devzonectl sont gardés dans la ConfigMap
+  `argocd/devzone-adoption` : un module ajouté plus tard depuis la console les suit.
+  Pour l'opérateur d'organisations, l'agent attend le jeton `iam-admin-pat` écrit par le chart Zitadel (12 min au plus),
   crée une fois le compte machine `devzone-org-operator` (rôle d'instance en lecture seule,
   IAM_OWNER_VIEWER) et range son jeton dans `devzone-system/devzone-org-operator-zitadel`.
 - **Suivi** : chaque battement porte `base` : opt-in (`allowed`, vérifié par

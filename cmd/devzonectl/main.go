@@ -418,6 +418,10 @@ type consoleTarget interface {
 	InstallBase(ctx context.Context, req bootstrap.Request) (external []string, err error)
 	// EnsureMembers prépare le compte Zitadel de la page Membres et son Secret dans le namespace de la console.
 	EnsureMembers(ctx context.Context, domain, namespace string) error
+	// SyncAccess applique aux services les rôles de la plateforme.
+	SyncAccess(ctx context.Context) error
+	// Warnings : modules installés sans tout ce qui était prévu, et pourquoi.
+	Warnings() map[string]string
 	// Close libère l'accès ouvert vers Zitadel pendant l'installation.
 	Close()
 }
@@ -440,6 +444,10 @@ func (t ownerTarget) InstallBase(ctx context.Context, req bootstrap.Request) ([]
 	}
 	return t.installer.External(), nil
 }
+
+func (t ownerTarget) SyncAccess(ctx context.Context) error { return t.installer.SyncAccess(ctx) }
+
+func (t ownerTarget) Warnings() map[string]string { return t.installer.Warnings() }
 
 // openConsole ouvre le cluster du kubeconfig avec ses propres droits ; remplacée dans les tests.
 var openConsole = func(kubeconfig, kubeContext, zitadelService, registry string) (consoleTarget, error) {
@@ -554,6 +562,15 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		return err
 	}
 	fmt.Fprintln(out, "✔ base modules healthy")
+	for _, name := range opts.Modules() {
+		if w := target.Warnings()[name]; w != "" {
+			fmt.Fprintf(out, "⚠ %s: %s (run the command again to retry)\n", name, w)
+		}
+	}
+	// Pas bloquant : l'agent reprend cette synchronisation toutes les minutes.
+	if err := target.SyncAccess(ctx); err != nil {
+		fmt.Fprintf(out, "⚠ service access: %v (the agent keeps retrying)\n", err)
+	}
 	if err := target.EnsureMembers(ctx, opts.Domain, opts.Namespace); err != nil {
 		return fmt.Errorf("members account: %w", err)
 	}

@@ -345,7 +345,7 @@ func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
 	}
 	patches, _, _ := unstructured.NestedSlice(app.Object, "spec", "source", "kustomize", "patches")
 	patch := patches[0].(map[string]any)["patch"].(string)
-	if !strings.Contains(patch, "--zitadel-host=zitadel.example.org") || !strings.Contains(patch, zitadelInternalURL) {
+	if !strings.Contains(patch, "--zitadel-host=zitadel.example.org") || !strings.Contains(patch, Request{}.zitadelURL()) {
 		t.Errorf("patch = %s", patch)
 	}
 }
