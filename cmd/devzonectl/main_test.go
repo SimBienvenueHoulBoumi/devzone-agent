@@ -257,6 +257,8 @@ func (f *fakeConsole) EnsureMembers(_ context.Context, domain, namespace string)
 	return nil
 }
 
+func (f *fakeConsole) SyncAccess(context.Context) error { return nil }
+
 func (f *fakeConsole) Warnings() map[string]string { return nil }
 
 func (f *fakeConsole) InstallBase(_ context.Context, req bootstrap.Request) ([]string, error) {

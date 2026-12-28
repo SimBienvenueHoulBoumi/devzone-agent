@@ -1,0 +1,213 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// fakeNexus : API de Nexus simulée, avec ses comptes et ses realms.
+type fakeNexus struct {
+	version    string
+	users      []nexusUser
+	realms     []string
+	capability bool
+	down       bool
+	writes     []string
+}
+
+func (n *fakeNexus) api(_ context.Context, password, method, path string, in, out any) (string, error) {
+	if n.down {
+		return "", errors.New("connection refused")
+	}
+	if password != "root-pw" {
+		return "", errors.New("status 401")
+	}
+	if method != http.MethodGet {
+		n.writes = append(n.writes, method+" "+path)
+	}
+	raw, _ := json.Marshal(in)
+	switch {
+	case method == http.MethodGet && strings.HasPrefix(path, "/security/users"):
+		b, _ := json.Marshal(n.users)
+		_ = json.Unmarshal(b, out)
+	case strings.HasPrefix(path, "/security/users"):
+		var u nexusUser
+		_ = json.Unmarshal(raw, &u)
+		for i := range n.users {
+			if n.users[i].UserID == u.UserID {
+				n.users[i] = u
+				return n.version, nil
+			}
+		}
+		n.users = append(n.users, u)
+	case path == "/security/realms/active" && method == http.MethodGet:
+		b, _ := json.Marshal(n.realms)
+		_ = json.Unmarshal(b, out)
+	case path == "/security/realms/active":
+		_ = json.Unmarshal(raw, &n.realms)
+	case path == "/capabilities" && method == http.MethodGet && n.capability:
+		_ = json.Unmarshal([]byte(`[{"type":"rutauth"}]`), out)
+	case path == "/capabilities" && method == http.MethodPost:
+		n.capability = true
+	}
+	return n.version, nil
+}
+
+func (n *fakeNexus) user(id string) nexusUser {
+	for _, u := range n.users {
+		if u.UserID == id {
+			return u
+		}
+	}
+	return nexusUser{}
+}
+
+const adminID, readerID = "405900000000000001", "405900000000000002"
+
+func adoptedNexus(t *testing.T) (*recorder, *roleZitadel, *fakeNexus, *Installer, Request) {
+	t.Helper()
+	rec, z, in, _ := adoptedGitlab(t)
+	rec.secrets["nexus/nexus-root"] = map[string]string{"password": "root-pw"}
+	z.roles = append(z.roles, "nexus")
+	z.grants = []projectGrant{
+		{ID: "g1", UserID: adminID, RoleKeys: []string{superadminRole, "nexus"}, FirstName: "Ada", LastName: "L", Email: "ada@example.org"},
+		{ID: "g2", UserID: readerID, RoleKeys: []string{"nexus-read"}, UserName: "bob"},
+	}
+	n := &fakeNexus{version: "3.98.3-01 (COMMUNITY)", realms: []string{"NexusAuthenticatingRealm"},
+		users: []nexusUser{{UserID: "admin", Status: "active", Roles: []string{"nx-admin"}}, {UserID: "gitlab-ci", Status: "active", Roles: []string{"ci"}}}}
+	in.nexus = n.api
+	req, err := ParseRequest("modules=traefik,nexus;domain=example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return rec, z, n, in, req
+}
+
+const behindSSO = "nexus-strip-identity@kubernetescrd,traefik-sso-nexus-access@kubernetescrd"
+
+func (in *Installer) nexusAnnotations(t *testing.T, req Request) map[string]any {
+	t.Helper()
+	resolved, err := in.resolveAdoption(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := lookup("nexus")
+	if f, ok := in.overrides["nexus"]; ok {
+		m.values = f
+	}
+	a, _, _ := unstructured.NestedMap(Application(m, resolved).Object, "spec", "source", "helm", "valuesObject", "ingress", "annotations")
+	return a
+}
+
+func TestNexusTrustsTheHeaderOnlyOnceItsRoutesRemoveIt(t *testing.T) {
+	rec, _, n, in, req := adoptedNexus(t)
+	if got := in.nexusAnnotations(t, req)["traefik.ingress.kubernetes.io/router.middlewares"]; got != behindSSO {
+		t.Fatalf("middlewares = %v", got)
+	}
+	applied := strings.Join(rec.applied, ",")
+	strip, api := strings.Index(applied, "Middleware/strip-identity"), strings.Index(applied, "Ingress/nexus-api")
+	if strip < 0 || api < strip || strings.Index(applied, "Application/devzone-nexus") < api || strings.Contains(applied, "Middleware/sso-nexus,") {
+		t.Errorf("applied = %s", applied)
+	}
+	// Argo CD n'a pas encore posé la nouvelle route : l'en-tête n'est pas cru.
+	if err := in.SyncAccess(context.Background()); err == nil || n.capability || contains(n.realms, rutRealm) {
+		t.Fatalf("header trusted before its routes: %v %v", n.realms, err)
+	}
+	rec.ingress = map[string]string{"nexus/devzone-nexus-nexus3": behindSSO}
+	if err := in.SyncAccess(context.Background()); err != nil || !n.capability || !contains(n.realms, rutRealm) || n.realms[0] != "NexusAuthenticatingRealm" {
+		t.Fatalf("realms = %v, err = %v", n.realms, err)
+	}
+	n.writes = nil
+	if err := in.SyncAccess(context.Background()); err != nil || len(n.writes) != 0 {
+		t.Errorf("second pass wrote %v, %v", n.writes, err)
+	}
+}
+
+func TestNexusRefusesAVulnerableVersion(t *testing.T) {
+	rec, _, n, in, _ := adoptedNexus(t)
+	rec.ingress = map[string]string{"nexus/devzone-nexus-nexus3": behindSSO}
+	n.version = "3.97.1-01 (COMMUNITY)"
+	if err := in.SyncAccess(context.Background()); err == nil || n.capability {
+		t.Errorf("err = %v, capability = %v", err, n.capability)
+	}
+	for v, want := range map[string]bool{"3.98.0-01": true, "3.100.0-01 (PRO)": true, "4.0.0": true, "3.77.2-02": false, "": false, "x.y.z": false} {
+		if nexusVersionSafe(v) != want {
+			t.Errorf("%q safe = %v", v, !want)
+		}
+	}
+}
+
+func TestNexusAccountsFollowTheConsole(t *testing.T) {
+	rec, z, n, in, _ := adoptedNexus(t)
+	rec.ingress = map[string]string{"nexus/devzone-nexus-nexus3": behindSSO}
+	sync := func() {
+		t.Helper()
+		if err := in.SyncAccess(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync()
+	if a, r := n.user(adminID), n.user(readerID); a.Roles[0] != "nx-admin" || a.FirstName != "Ada" || r.Roles[0] != "nx-anonymous" || r.FirstName != "bob" || a.Password == "" {
+		t.Fatalf("users = %+v", n.users)
+	}
+	z.grants[0].RoleKeys, z.grants[1].RoleKeys = []string{superadminRole}, []string{"nexus"}
+	sync()
+	if n.user(adminID).Status != "disabled" || n.user(readerID).Roles[0] != "nx-admin" {
+		t.Errorf("users = %+v", n.users)
+	}
+	if n.user("admin").Status != "active" || n.user("gitlab-ci").Status != "active" {
+		t.Error("local accounts changed")
+	}
+	z.grants[0].RoleKeys = []string{"nexus-read"}
+	sync()
+	if u := n.user(adminID); u.Status != "active" || u.Roles[0] != "nx-anonymous" {
+		t.Errorf("access given back: %+v", u)
+	}
+	z.grants, z.total, n.writes = nil, "2", nil
+	if err := in.SyncAccess(context.Background()); err == nil || len(n.writes) != 0 {
+		t.Errorf("incomplete list: err = %v, writes = %v", err, n.writes)
+	}
+	z.total, n.down = "", true
+	if err := in.SyncAccess(context.Background()); err == nil || !strings.Contains(err.Error(), "nexus") {
+		t.Errorf("nexus down: %v", err)
+	}
+}
+
+func TestNexusInstallsWithoutSSOWhenZitadelIsDown(t *testing.T) {
+	rec, z, in, _ := adoptedGitlab(t)
+	z.down = true
+	req, _ := ParseRequest("modules=traefik,nexus;domain=example.org")
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := in.nexusAnnotations(t, req)["traefik.ingress.kubernetes.io/router.middlewares"]; ok || in.Warnings()["nexus"] == "" {
+		t.Errorf("warnings = %v", in.Warnings())
+	}
+	if !strings.Contains(strings.Join(rec.applied, ","), "Application/devzone-nexus") {
+		t.Error("nexus not installed")
+	}
+}
+
+// Pourquoi : une erreur de l'API peut reprendre la demande, donc le mot de passe d'un compte.
+func TestNexusErrorsNeverCarryTheBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("secret-pw refused"))
+	}))
+	defer srv.Close()
+	call := newNexusHTTP(func(context.Context) (string, error) { return srv.URL, nil }, func() {})
+	_, err := call(context.Background(), "x", http.MethodPost, "/security/users", nexusUser{Password: "secret-pw"}, nil)
+	if err == nil || strings.Contains(err.Error(), "secret-pw") {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -32,6 +32,11 @@ type recorder struct {
 	helm               map[string]bool
 	configMaps         map[string]map[string]string
 	configMapErr       error
+	ingress            map[string]string
+}
+
+func (r *recorder) IngressMiddlewares(_ context.Context, namespace, name string) (string, error) {
+	return r.ingress[namespace+"/"+name], nil
 }
 
 func (r *recorder) GetConfigMap(_ context.Context, namespace, name string) (map[string]string, bool, error) {

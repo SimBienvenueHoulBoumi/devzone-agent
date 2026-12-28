@@ -79,7 +79,30 @@ func (in *Installer) SyncAccess(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("gitlab: %w", err))
 		}
 	}
+	if _, linked, err := in.cluster.GetConfigMap(ctx, nexusNamespace, nexusLinked); err != nil {
+		errs = append(errs, err)
+	} else if linked {
+		if err := in.syncNexusFrom(ctx, call); err != nil {
+			errs = append(errs, fmt.Errorf("nexus: %w", err))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// syncNexusFrom lit les porteurs dans Zitadel puis règle Nexus ; une réponse douteuse de Zitadel ne change rien.
+func (in *Installer) syncNexusFrom(ctx context.Context, call zitadelCaller) error {
+	platformID, _, err := findProject(call, SSOProject)
+	if err != nil {
+		return err
+	}
+	if platformID == "" {
+		return fmt.Errorf("%w: project missing", errZitadelNotReady)
+	}
+	grants, err := projectGrants(call, platformID)
+	if err != nil {
+		return err
+	}
+	return in.syncNexusAccess(ctx, grants)
 }
 
 // syncGitlabAccess fait refuser par Zitadel toute connexion à GitLab sans le rôle gitlab-user : projet dédié qui

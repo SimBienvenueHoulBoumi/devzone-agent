@@ -33,6 +33,7 @@ var (
 	appResource        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	ingressResource    = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	configMapResource  = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	middlewareResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
@@ -180,6 +181,18 @@ func (k *Kube) GetSecret(ctx context.Context, namespace, name string) (map[strin
 		out[key] = string(decoded)
 	}
 	return out, true, nil
+}
+
+// IngressMiddlewares lit l'annotation des middlewares Traefik d'un Ingress.
+func (k *Kube) IngressMiddlewares(ctx context.Context, namespace, name string) (string, error) {
+	obj, err := k.dyn.Resource(ingressResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return obj.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"], nil
 }
 
 // GetConfigMap lit les données texte d'une ConfigMap ; absente, found est faux.

@@ -78,6 +78,8 @@ type Cluster interface {
 	DeleteMiddleware(ctx context.Context, namespace, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
+	// IngressMiddlewares renvoie les middlewares Traefik d'un Ingress ; vide s'il est absent ou n'en a pas.
+	IngressMiddlewares(ctx context.Context, namespace, name string) (string, error)
 	// GetConfigMap lit une ConfigMap ; found est faux si elle est absente.
 	GetConfigMap(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
 	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).
@@ -91,6 +93,8 @@ type Installer struct {
 	now     func() time.Time
 	// zitadel : appels à l'API de Zitadel dans le cluster (modules devzone-org-operator, gitlab) ; remplacé dans les tests.
 	zitadel zitadelAPI
+	// nexus : appels à l'API de Nexus dans le cluster ; remplacé dans les tests.
+	nexus nexusAPI
 	// closeForward : ferme la redirection de port vers Zitadel (devzonectl), nil dans le cluster.
 	closeForward func()
 	// overrides : valeurs d'un module calculées par sa préparation (lectures du cluster), pour une installation.
@@ -121,6 +125,9 @@ func NewInstaller(cluster Cluster) *Installer {
 		in.mu.Lock()
 		defer in.mu.Unlock()
 		return zitadelServiceURL(in.zitadelService), nil
+	}, func() {})
+	in.nexus = newNexusHTTP(func(context.Context) (string, error) {
+		return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", nexusService, nexusNamespace, nexusPort), nil
 	}, func() {})
 	return in
 }

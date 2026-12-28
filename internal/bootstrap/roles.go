@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -64,6 +65,10 @@ func (in *Installer) ensureServiceRoles(ctx context.Context, req Request, roles 
 		return err
 	}
 	for _, role := range roles {
+		// Nexus a son propre middleware (l'un ou l'autre rôle) : ne pas reprendre le sso-nexus d'un SSO adopté.
+		if strings.HasPrefix(role.Key, nexusNamespace) {
+			continue
+		}
 		for _, mw := range roleMiddlewares(req.ssoNS(), role.Key) {
 			if err := in.applyCR(ctx, mw); err != nil {
 				return fmt.Errorf("middleware %s: %w", mw.GetName(), err)
@@ -79,6 +84,11 @@ type projectGrant struct {
 	UserID   string   `json:"userId"`
 	RoleKeys []string `json:"roleKeys"`
 	State    string   `json:"state"`
+	// Identité du porteur, pour les services qui gardent leurs propres comptes.
+	UserName  string `json:"userName"`
+	FirstName string `json:"firstName"`
+	LastName  string `json:"lastName"`
+	Email     string `json:"email"`
 }
 
 // active : l'accès n'est pas suspendu dans Zitadel.
@@ -194,13 +204,29 @@ func ssoMiddleware(namespace, name string, spec map[string]any) *unstructured.Un
 
 // roleMiddlewares : sso-<rôle>-role (403 sans le rôle) et sso-<rôle> (connecté puis porteur du rôle).
 func roleMiddlewares(namespace, key string) []*unstructured.Unstructured {
+	return accessMiddlewares(namespace, "sso-"+key, key)
+}
+
+// accessMiddlewares : <name>-role (403 sans l'un des rôles, séparés par des virgules) et <name> (connecté puis rôle).
+func accessMiddlewares(namespace, name, roles string) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
-		ssoMiddleware(namespace, "sso-"+key+"-role", map[string]any{"forwardAuth": map[string]any{
-			"address": ssoAuthURL(namespace) + "oauth2/auth?allowed_groups=" + key, "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
+		ssoMiddleware(namespace, name+"-role", map[string]any{"forwardAuth": map[string]any{
+			"address": ssoAuthURL(namespace) + "oauth2/auth?allowed_groups=" + roles, "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
 		}}),
-		ssoMiddleware(namespace, "sso-"+key, map[string]any{"chain": map[string]any{"middlewares": []any{
-			map[string]any{"name": "sso-login"}, map[string]any{"name": "sso-" + key + "-role"},
+		ssoMiddleware(namespace, name, map[string]any{"chain": map[string]any{"middlewares": []any{
+			map[string]any{"name": "sso-login"}, map[string]any{"name": name + "-role"},
 		}}}),
+	}
+}
+
+// portalLink annonce un service à la console : nom, description et rôles qui l'ouvrent (aucun : tout utilisateur).
+func portalLink(annotations map[string]any, name, description string, roles ...string) {
+	annotations["gethomepage.dev/enabled"] = "true"
+	annotations["gethomepage.dev/name"] = name
+	annotations["gethomepage.dev/description"] = description
+	annotations["gethomepage.dev/group"] = "Plateforme"
+	if len(roles) > 0 {
+		annotations["devzone.dev/roles"] = strings.Join(roles, ",")
 	}
 }
 

@@ -443,6 +443,11 @@ else echo "no private authority in gitlab-tls: Zitadel must have a public certif
 			"service": map[string]any{"identifier": "gitlab", "port": "http"},
 		}}}}
 	}
+	if oidc != nil && oidc.Gated {
+		portalLink(annotations, "GitLab", "Git repositories and CI", gitlabRole.Key)
+	} else {
+		portalLink(annotations, "GitLab", "Git repositories and CI")
+	}
 	ingress := map[string]any{"gitlab": map[string]any{
 		"className": IngressClass, "annotations": annotations, "hosts": route("/"), "tls": tls,
 	}}

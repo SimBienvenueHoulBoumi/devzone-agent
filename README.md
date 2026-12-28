@@ -110,13 +110,23 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   Avec Zitadel (demandé ou déjà installé) et un émetteur (`issuer=selfsigned` ou un ClusterIssuer adopté),
   GitLab se connecte par Zitadel : l'agent crée le projet et l'application OIDC « gitlab » (identifiants dans
   `gitlab/gitlab-oidc`), le pod résout `zitadel.<domaine>` vers le Service Traefik (hostAliases) et tient pour
-  sûre l'autorité de son propre certificat. Avec un SSO, l'accès exige le rôle `gitlab-user` du projet `devzone`,
-  vérifié par Traefik sur le seul retour de connexion (Git, l'API et les runners n'y passent pas) ; les
+  sûre l'autorité de son propre certificat. Avec un SSO, l'accès exige le rôle `gitlab-user` du projet `devzone` :
+  Zitadel refuse la connexion sans lui (projet dédié « gitlab », où l'agent recopie les porteurs du rôle), et
+  Traefik le vérifie aussi au retour de connexion (Git, l'API et les runners n'y passent pas) ; les
   superadmins le reçoivent à la création du rôle, et la page de connexion mène droit à Zitadel.
   Pannes : Zitadel injoignable, GitLab s'installe avec sa connexion locale, le module porte un avertissement et
   l'agent réessaie (5 min à 1 h) ; un GitLab déjà relié est laissé tel quel. Secours :
   `https://gitlab.<domaine>/users/sign_in?auto_sign_in=false` (compte root). L'ancienne configuration reste dans
   `gitlab/gitlab-omnibus`, clé `config.previous`.
+  Nexus CE n'a pas d'OIDC : son interface passe derrière le SSO (rôles `nexus`, administration, et `nexus-read`,
+  lecture seule), qui transmet l'identifiant Zitadel dans un en-tête cru par Nexus (Rut Auth). Cet en-tête est
+  effacé sur toutes les routes, Nexus n'est joignable que par Traefik (NetworkPolicy), et rien n'est activé avant
+  la version 3.98.0 (CVE-2026-113374). `/repository`, `/service/rest` et `/v2` restent sans SSO : Maven, npm et
+  Docker gardent les comptes propres à Nexus.
+  Accès : toutes les minutes, l'agent applique à GitLab et Nexus les rôles donnés ou retirés dans la console
+  (comptes Nexus créés, modifiés ou désactivés, jamais supprimés ; `admin` et les comptes de CI ne sont pas
+  touchés). Si Zitadel ne répond pas ou répond à moitié, rien ne change. Une session GitLab déjà ouverte dure
+  jusqu'à son expiration.
   L'émetteur, le SSO et le Service de Zitadel choisis avec devzonectl sont gardés dans la ConfigMap
   `argocd/devzone-adoption` : un module ajouté plus tard depuis la console les suit.
   Pour l'opérateur d'organisations, l'agent attend le jeton `iam-admin-pat` écrit par le chart Zitadel (12 min au plus),
