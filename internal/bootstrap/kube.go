@@ -48,10 +48,7 @@ type Kube struct {
 // NewKube prépare les clients impersonant devzone-installer du namespace agentNamespace.
 // Sans l'opt-in, l'API refuse l'impersonation : rien ne peut être écrit.
 func NewKube(cfg *rest.Config, agentNamespace string) (*Kube, error) {
-	imp := rest.CopyConfig(cfg)
-	imp.Impersonate = rest.ImpersonationConfig{
-		UserName: fmt.Sprintf("system:serviceaccount:%s:%s", agentNamespace, InstallerServiceAccount),
-	}
+	imp := InstallerConfig(cfg, agentNamespace)
 	dyn, err := dynamic.NewForConfig(imp)
 	if err != nil {
 		return nil, err
@@ -61,6 +58,15 @@ func NewKube(cfg *rest.Config, agentNamespace string) (*Kube, error) {
 		return nil, err
 	}
 	return &Kube{dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))}, nil
+}
+
+// InstallerConfig renvoie la configuration qui agit sous devzone-installer, par impersonation.
+func InstallerConfig(cfg *rest.Config, agentNamespace string) *rest.Config {
+	imp := rest.CopyConfig(cfg)
+	imp.Impersonate = rest.ImpersonationConfig{
+		UserName: fmt.Sprintf("system:serviceaccount:%s:%s", agentNamespace, InstallerServiceAccount),
+	}
+	return imp
 }
 
 // NewOwnerKube prépare les clients avec les droits du kubeconfig lui-même, sans impersonation : réservé à
