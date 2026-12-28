@@ -260,7 +260,8 @@ type ModuleStatus struct {
 	Sync   string `json:"sync"`
 	Health string `json:"health"`
 	// Message : cause d'un module qui n'est pas sain (message de santé d'Argo CD ou première ressource en
-	// échec), au plus maxModuleMessage caractères ; vide pour un module sain.
+	// échec), ou avertissement d'un module sain mais incomplet (sans connexion unique) ; au plus
+	// maxModuleMessage caractères, vide sans rien à signaler.
 	Message string `json:"message,omitempty"`
 	// URL : adresse publique du module (première adresse https qu'Argo CD tire de ses Ingress) ; vide sans Ingress.
 	URL string `json:"url,omitempty"`
@@ -332,9 +333,11 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 func (r *Reporter) Status(ctx context.Context) *Status {
 	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
 	var external, requested []string
+	var warnings map[string]string
 	if r.installer != nil {
 		st.Phase, st.Error, requested = r.installer.State()
 		external = r.installer.External()
+		warnings = r.installer.Warnings()
 	}
 	running := st.Phase == PhaseInstalling || st.Phase == PhaseApplying
 	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
@@ -370,8 +373,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 	for _, app := range list.Items {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
-		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health,
-			Message: healthCause(app.Object, health), URL: moduleURL(app.Object)})
+		name := app.GetLabels()[ModuleLabel]
+		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
+			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object)})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -427,8 +431,13 @@ func healthCause(app map[string]any, health string) string {
 			break
 		}
 	}
+	return shortMessage(msg)
+}
+
+// shortMessage coupe un message à maxModuleMessage caractères.
+func shortMessage(msg string) string {
 	if r := []rune(msg); len(r) > maxModuleMessage {
-		msg = string(r[:maxModuleMessage-1]) + "…"
+		return string(r[:maxModuleMessage-1]) + "…"
 	}
 	return msg
 }

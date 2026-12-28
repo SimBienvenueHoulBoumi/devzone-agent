@@ -108,6 +108,13 @@ func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) erro
 		return errors.New("boom")
 	}
 	r.applied = append(r.applied, obj.GetKind()+"/"+obj.GetName())
+	if obj.GetKind() == "Secret" {
+		if r.secrets == nil {
+			r.secrets = map[string]map[string]string{}
+		}
+		data, _, _ := unstructured.NestedStringMap(obj.Object, "stringData")
+		r.secrets[obj.GetNamespace()+"/"+obj.GetName()] = data
+	}
 	if obj.GetKind() == "ConfigMap" {
 		if r.configMaps == nil {
 			r.configMaps = map[string]map[string]string{}

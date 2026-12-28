@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,6 +20,11 @@ const (
 	gitlabRootUser  = "root"
 	// gitlabOIDCSecret : identifiants de l'application OIDC « gitlab » de Zitadel (clés clientId, clientSecret).
 	gitlabOIDCSecret = "gitlab-oidc"
+	// gitlabConfigSecret : configuration Omnibus (gitlab.rb), clé config.
+	gitlabConfigSecret = "gitlab-omnibus"
+	// gitlabCallback : retour de la connexion par Zitadel, seule route soumise au rôle gitlab-user (Git, API et
+	// runners n'y passent pas).
+	gitlabCallback = "/users/auth/openid_connect/callback"
 	// traefikNamespace : namespace de Traefik, dont le Service est la cible des hostAliases.
 	traefikNamespace = "traefik"
 )
@@ -30,22 +36,24 @@ var traefikServices = []string{"devzone-traefik", "traefik"}
 // gitlabOIDC : connexion par Zitadel, calculée par la préparation quand la demande la permet.
 type gitlabOIDC struct {
 	ClientID, ClientSecret string
+	// Gated : l'accès est filtré par le rôle gitlab-user (middleware du SSO sur le retour de connexion). Les
+	// comptes créés à la connexion sont alors actifs d'emblée ; sinon un administrateur les débloque.
+	Gated bool
 	// TraefikIP : adresse du Service Traefik, à laquelle le pod résout zitadel.<domaine>.
 	TraefikIP string
 }
 
-// gitlabWantsOIDC : connexion par Zitadel si zitadel est demandé avec l'émetteur autosigné ; sans émetteur,
-// Traefik sert un certificat par défaut, régénéré à chaque démarrage, que GitLab ne peut tenir pour sûr.
-func gitlabWantsOIDC(req Request) bool {
-	if req.Issuer != IssuerSelfSigned {
-		return false
+// gitlabWantsOIDC : connexion par Zitadel s'il est demandé ou déjà installé, et si les certificats ont un émetteur ;
+// sans émetteur, Traefik sert un certificat par défaut, régénéré à chaque démarrage, que GitLab ne peut tenir pour sûr.
+func (in *Installer) gitlabWantsOIDC(ctx context.Context, req Request) (bool, error) {
+	if req.TLSIssuer() == "" {
+		return false, nil
 	}
-	for _, m := range req.Modules {
-		if m.Name == "zitadel" {
-			return true
-		}
+	if req.has("zitadel") {
+		return true, nil
 	}
-	return false
+	_, found, err := in.cluster.GetSecret(ctx, "zitadel", zitadelAdminSecret)
+	return found, err
 }
 
 // gitlabPrepare : secrets (base, compte root, configuration Omnibus) puis base CloudNativePG, avant l'Application.
@@ -68,19 +76,14 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 	}}); err != nil {
 		return err
 	}
-	var oidc *gitlabOIDC
-	if gitlabWantsOIDC(req) {
-		if oidc, err = in.gitlabOIDCSetup(ctx, req); err != nil {
-			return err
-		}
-		if in.overrides == nil {
-			in.overrides = map[string]func(Request) map[string]any{}
-		}
-		in.overrides["gitlab"] = func(r Request) map[string]any { return gitlabValuesWith(r, oidc) }
+	oidc, err := in.gitlabSignIn(ctx, req)
+	if err != nil {
+		return err
 	}
-	if _, err := in.ensureSecret(ctx, secretSpec{ns, "gitlab-omnibus", "Opaque", fixed(map[string]string{
-		"config": gitlabOmnibusConfig(req, db["password"], oidc),
-	})}); err != nil {
+	if oidc != nil {
+		in.override("gitlab", func(r Request) map[string]any { return gitlabValuesWith(r, oidc) })
+	}
+	if err := in.gitlabConfig(ctx, req, db["password"], oidc); err != nil {
 		return err
 	}
 	if err := in.waitCRDs(ctx, []string{cnpgClusterCRD}, dependencyWait); err != nil {
@@ -109,6 +112,71 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 	}})
 }
 
+// gitlabSignIn prépare la connexion par Zitadel ; nil : connexion locale seule.
+// Une panne ne bloque pas GitLab : neuf, il s'installe avec sa connexion locale et le module le signale ; déjà
+// relié à Zitadel, il reste tel quel (errKeepInstalled).
+func (in *Installer) gitlabSignIn(ctx context.Context, req Request) (*gitlabOIDC, error) {
+	wanted, err := in.gitlabWantsOIDC(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if !wanted {
+		return nil, nil
+	}
+	oidc, err := in.gitlabOIDCSetup(ctx, req)
+	if err == nil {
+		return oidc, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	_, linked, readErr := in.cluster.GetSecret(ctx, gitlabNamespace, gitlabOIDCSecret)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if linked {
+		return nil, fmt.Errorf("%w: %v", errKeepInstalled, err)
+	}
+	in.warn("gitlab", "single sign-on not set up, local sign-in only: "+err.Error())
+	return nil, nil
+}
+
+// gitlabConfig range la configuration Omnibus. Déjà là, seul son bloc de connexion est remplacé : réglages et mot
+// de passe de la base restent, et l'ancienne configuration est gardée sous config.previous pour un retour arrière.
+func (in *Installer) gitlabConfig(ctx context.Context, req Request, dbPassword string, oidc *gitlabOIDC) error {
+	current, err := in.ensureSecret(ctx, secretSpec{gitlabNamespace, gitlabConfigSecret, "Opaque", fixed(map[string]string{
+		"config": gitlabOmnibusConfig(req, dbPassword, oidc),
+	})})
+	if err != nil || oidc == nil {
+		return err
+	}
+	updated := replaceGitlabSignIn(current["config"], gitlabSignInBlock(req, oidc))
+	if updated == current["config"] {
+		return nil
+	}
+	return in.cluster.Apply(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata":   map[string]any{"name": gitlabConfigSecret, "namespace": gitlabNamespace, "labels": map[string]any{ManagedLabel: "true"}},
+		"stringData": map[string]any{"config": updated, "config.previous": current["config"]},
+	}})
+}
+
+// Bornes du bloc de connexion dans gitlab.rb, tel que gitlabSignInBlock l'écrit.
+const gitlabSignInStart, gitlabSignInEnd = "gitlab_rails['omniauth_enabled'] = ", "\n}]\n"
+
+// replaceGitlabSignIn remplace le bloc de connexion de config, ou l'ajoute à la fin s'il n'y en a pas.
+func replaceGitlabSignIn(config, block string) string {
+	start := strings.Index(config, gitlabSignInStart)
+	if start < 0 {
+		return strings.TrimRight(config, "\n") + "\n" + block
+	}
+	end := strings.Index(config[start:], gitlabSignInEnd)
+	if end < 0 {
+		return config // bloc écrit à la main : laissé tel quel.
+	}
+	return config[:start] + block + config[start+end+len(gitlabSignInEnd):]
+}
+
 // gitlabOIDCSetup range une fois les identifiants OIDC (application « gitlab » créée dans Zitadel) et lit
 // l'adresse de Traefik ; Zitadel et Traefik viennent d'être demandés à Argo CD, on les attend.
 func (in *Installer) gitlabOIDCSetup(ctx context.Context, req Request) (*gitlabOIDC, error) {
@@ -130,7 +198,14 @@ func (in *Installer) gitlabOIDCSetup(ctx context.Context, req Request) (*gitlabO
 	if err != nil {
 		return nil, fmt.Errorf("gitlab: %w", err)
 	}
-	return &gitlabOIDC{ClientID: creds["clientId"], ClientSecret: creds["clientSecret"], TraefikIP: ip}, nil
+	oidc := &gitlabOIDC{ClientID: creds["clientId"], ClientSecret: creds["clientSecret"], TraefikIP: ip}
+	if req.hasSSO() {
+		if err := in.ensureServiceRoles(ctx, req, gitlabRole); err != nil {
+			return nil, err
+		}
+		oidc.Gated = true
+	}
+	return oidc, nil
 }
 
 // gitlabOIDCApp trouve ou crée le projet et l'application OIDC « gitlab » ; une application déjà là (Secret
@@ -233,28 +308,40 @@ func gitlabOmnibusConfig(req Request, dbPassword string, oidc *gitlabOIDC) strin
 		"puma['worker_processes'] = 2",
 		"sidekiq['concurrency'] = 10",
 	}
+	config := strings.Join(lines, "\n") + "\n"
 	if oidc != nil {
-		host := req.Host("gitlab")
-		lines = append(lines,
-			"gitlab_rails['omniauth_enabled'] = true",
-			"gitlab_rails['omniauth_allow_single_sign_on'] = ['openid_connect']",
-			"gitlab_rails['omniauth_block_auto_created_users'] = true",
-			"gitlab_rails['omniauth_auto_link_user'] = ['openid_connect']",
-			"gitlab_rails['omniauth_providers'] = [{",
-			"  name: 'openid_connect', label: 'Zitadel',",
-			"  args: {",
-			"    name: 'openid_connect', scope: ['openid', 'profile', 'email'], response_type: 'code',",
-			fmt.Sprintf("    issuer: 'https://%s', discovery: true, client_auth_method: 'basic',", req.Host("zitadel")),
-			"    uid_field: 'preferred_username', pkce: true,",
-			"    client_options: {",
-			// Identifiants émis par Zitadel (alphanumériques) : aucun guillemet à échapper.
-			fmt.Sprintf("      identifier: '%s', secret: '%s',", oidc.ClientID, oidc.ClientSecret),
-			fmt.Sprintf("      redirect_uri: 'https://%s/users/auth/openid_connect/callback'", host),
-			"    }",
-			"  }",
-			"}]",
-		)
+		config += gitlabSignInBlock(req, oidc)
 	}
+	return config
+}
+
+// gitlabSignInBlock : bloc de connexion par Zitadel de gitlab.rb. Avec le rôle vérifié par le SSO, la page de
+// connexion mène droit à Zitadel ; secours si Zitadel est en panne : /users/sign_in?auto_sign_in=false.
+func gitlabSignInBlock(req Request, oidc *gitlabOIDC) string {
+	lines := []string{
+		gitlabSignInStart + "true",
+		"gitlab_rails['omniauth_allow_single_sign_on'] = ['openid_connect']",
+		fmt.Sprintf("gitlab_rails['omniauth_block_auto_created_users'] = %t", !oidc.Gated),
+		"gitlab_rails['omniauth_auto_link_user'] = ['openid_connect']",
+	}
+	if oidc.Gated {
+		lines = append(lines, "gitlab_rails['omniauth_auto_sign_in_with_provider'] = 'openid_connect'")
+	}
+	lines = append(lines,
+		"gitlab_rails['omniauth_providers'] = [{",
+		"  name: 'openid_connect', label: 'Zitadel',",
+		"  args: {",
+		"    name: 'openid_connect', scope: ['openid', 'profile', 'email'], response_type: 'code',",
+		fmt.Sprintf("    issuer: 'https://%s', discovery: true, client_auth_method: 'basic',", req.Host("zitadel")),
+		"    uid_field: 'preferred_username', pkce: true,",
+		"    client_options: {",
+		// Identifiants émis par Zitadel (alphanumériques) : aucun guillemet à échapper.
+		fmt.Sprintf("      identifier: '%s', secret: '%s',", oidc.ClientID, oidc.ClientSecret),
+		fmt.Sprintf("      redirect_uri: 'https://%s%s'", req.Host("gitlab"), gitlabCallback),
+		"    }",
+		"  }",
+		"}]",
+	)
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -315,19 +402,51 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 		},
 	}
 	if oidc != nil {
-		controller["pod"] = map[string]any{"hostAliases": []any{map[string]any{
-			"ip": oidc.TraefikIP, "hostnames": []any{req.Host("zitadel")},
-		}}}
+		controller["pod"] = map[string]any{
+			"hostAliases": []any{map[string]any{"ip": oidc.TraefikIP, "hostnames": []any{req.Host("zitadel")}}},
+			// Pourquoi : la configuration est lue dans une variable d'environnement ; sans cette empreinte, un pod
+			// déjà lancé garderait l'ancienne.
+			"annotations": map[string]any{"devzone.dev/sign-in": fmt.Sprintf("%x", sha256.Sum256([]byte(gitlabSignInBlock(req, oidc))))},
+		}
+		// Pourquoi attendre : cert-manager émet le certificat après l'ingress, donc après la création du pod. Une
+		// autorité publique ne donne pas de ca.crt : rien à copier. Au bout de 5 min, GitLab démarre quand même.
 		controller["initContainers"] = map[string]any{"trusted-certs": map[string]any{
 			"image": map[string]any{"repository": gitlabImage, "tag": gitlabImageTag},
-			"command": []any{"sh", "-c",
-				"mkdir -p /etc/gitlab/trusted-certs && cp /ca/ca.crt /etc/gitlab/trusted-certs/devzone-ca.crt"},
+			"command": []any{"sh", "-c", `mkdir -p /etc/gitlab/trusted-certs
+i=0
+while [ ! -s /ca/tls.crt ] && [ "$i" -lt 60 ]; do i=$((i+1)); sleep 5; done
+if [ -s /ca/ca.crt ]; then cp /ca/ca.crt /etc/gitlab/trusted-certs/devzone-ca.crt
+else echo "no private authority in gitlab-tls: Zitadel must have a public certificate"; fi`},
 		}}
-		// ca.crt du certificat gitlab-tls : la CA devzone-ca, qui signe aussi celui de Zitadel.
+		// ca.crt du certificat gitlab-tls : l'autorité qui signe aussi celui de Zitadel (même émetteur).
 		persistence["devzone-ca"] = map[string]any{
-			"type": "secret", "name": "gitlab-tls",
-			"items":        []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}},
+			"type": "custom",
+			"volumeSpec": map[string]any{"secret": map[string]any{
+				"secretName": "gitlab-tls", "optional": true,
+				"items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}, map[string]any{"key": "tls.crt", "path": "tls.crt"}},
+			}},
 			"globalMounts": []any{map[string]any{"path": "/ca", "readOnly": true}},
+		}
+	}
+	route := func(path string) []any {
+		return []any{map[string]any{"host": host, "paths": []any{map[string]any{
+			"path": path, "pathType": "Prefix",
+			"service": map[string]any{"identifier": "gitlab", "port": "http"},
+		}}}}
+	}
+	ingress := map[string]any{"gitlab": map[string]any{
+		"className": IngressClass, "annotations": annotations, "hosts": route("/"), "tls": tls,
+	}}
+	if oidc != nil && oidc.Gated {
+		ingress["callback"] = map[string]any{
+			"className": IngressClass,
+			"annotations": map[string]any{
+				"traefik.ingress.kubernetes.io/router.middlewares": req.roleMiddlewareRef(gitlabRole),
+				// Pourquoi : cette route technique ne doit pas devenir l'adresse de GitLab montrée par la console.
+				"argocd.argoproj.io/ignore-default-links": "true",
+			},
+			// Même certificat que la route principale, qui seule le demande à cert-manager.
+			"hosts": route(gitlabCallback), "tls": tls,
 		}
 	}
 	return map[string]any{
@@ -336,15 +455,7 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 			"controller": "gitlab",
 			"ports":      map[string]any{"http": map[string]any{"port": int64(80)}},
 		}},
-		"ingress": map[string]any{"gitlab": map[string]any{
-			"className":   IngressClass,
-			"annotations": annotations,
-			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{
-				"path": "/", "pathType": "Prefix",
-				"service": map[string]any{"identifier": "gitlab", "port": "http"},
-			}}}},
-			"tls": tls,
-		}},
+		"ingress":     ingress,
 		"persistence": persistence,
 	}
 }

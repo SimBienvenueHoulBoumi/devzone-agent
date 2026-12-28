@@ -88,6 +88,7 @@ type Cluster interface {
 type Installer struct {
 	cluster Cluster
 	sleep   func(time.Duration)
+	now     func() time.Time
 	// zitadel : appels à l'API de Zitadel dans le cluster (modules devzone-org-operator, gitlab) ; remplacé dans les tests.
 	zitadel zitadelAPI
 	// closeForward : ferme la redirection de port vers Zitadel (devzonectl), nil dans le cluster.
@@ -104,14 +105,18 @@ type Installer struct {
 
 	phase   string
 	failure string
+	// runs compte les installations lancées par Start.
+	runs    int
 	modules []string
+	// warnings : modules installés sans tout ce qui était prévu (connexion unique), et pourquoi.
+	warnings map[string]string
 	// external : modules demandés mais déjà installés hors devzone (release Helm), laissés tels quels.
 	external []string
 }
 
 // NewInstaller retourne un Installer qui agit sur cluster.
 func NewInstaller(cluster Cluster) *Installer {
-	in := &Installer{cluster: cluster, sleep: time.Sleep}
+	in := &Installer{cluster: cluster, sleep: time.Sleep, now: time.Now}
 	in.zitadel = newZitadelHTTPVia(func(context.Context) (string, error) {
 		in.mu.Lock()
 		defer in.mu.Unlock()
@@ -150,21 +155,76 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 	}
 	in.phase, in.failure = PhaseInstalling, ""
 	in.modules = names(req.Modules)
-	in.external = nil
+	in.external, in.warnings = nil, nil
+	in.runs++
+	run := in.runs
 	in.mu.Unlock()
 	// Pourquoi WithoutCancel : une coupure du lien ne doit pas laisser Argo CD à moitié installé.
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runTimeout)
 	go func() {
 		defer cancel()
 		err := in.Run(runCtx, req)
-		in.mu.Lock()
-		defer in.mu.Unlock()
-		if err != nil {
-			in.phase, in.failure = PhaseFailed, err.Error()
+		in.finish(err)
+		if err == nil {
+			in.retryWarned(context.WithoutCancel(ctx), req, run)
+		}
+	}()
+	return nil
+}
+
+// finish enregistre l'issue d'une installation.
+func (in *Installer) finish(err error) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if err != nil {
+		in.phase, in.failure = PhaseFailed, err.Error()
+		return
+	}
+	in.phase, in.failure = PhaseDone, ""
+}
+
+// retryDelays : attentes entre deux reprises d'un module installé avec un avertissement (Zitadel en panne).
+var retryDelays = []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour}
+
+// retryWarned reprend seulement les modules avertis de l'installation run, jusqu'à ce qu'ils soient complets.
+// S'arrête dès qu'une autre installation commence : elle seule compte alors.
+func (in *Installer) retryWarned(ctx context.Context, req Request, run int) {
+	req.Registry = in.registry
+	for _, delay := range retryDelays {
+		if len(in.Warnings()) == 0 {
 			return
 		}
-		in.phase = PhaseDone
-	}()
+		in.sleep(delay)
+		in.mu.Lock()
+		if in.runs != run || in.phase != PhaseDone {
+			in.mu.Unlock()
+			return
+		}
+		in.phase = PhaseApplying
+		in.mu.Unlock()
+		in.finish(in.reinstallWarned(ctx, req))
+		if phase, _, _ := in.State(); phase != PhaseDone {
+			return
+		}
+	}
+}
+
+func (in *Installer) reinstallWarned(ctx context.Context, req Request) error {
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	req, err := in.resolveAdoption(ctx, req)
+	if err != nil {
+		return err
+	}
+	warned := in.Warnings()
+	for _, m := range req.Modules {
+		if _, ok := warned[m.Name]; !ok {
+			continue
+		}
+		if err := in.installModule(ctx, m, req); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -290,7 +350,13 @@ func (in *Installer) installModule(ctx context.Context, m Module, req Request) e
 		return err
 	}
 	if m.prepare != nil {
-		if err := m.prepare(ctx, in, req); err != nil {
+		in.clearWarning(m.Name)
+		err := m.prepare(ctx, in, req)
+		if errors.Is(err, errKeepInstalled) {
+			in.warn(m.Name, err.Error())
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("prepare %s: %w", m.Name, err)
 		}
 	}

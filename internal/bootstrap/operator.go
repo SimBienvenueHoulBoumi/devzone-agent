@@ -122,7 +122,7 @@ func operatorPrepare(ctx context.Context, in *Installer, req Request) error {
 // withZitadelAdmin attend le jeton iam-admin-pat écrit par le chart Zitadel puis appelle f avec lui, jusqu'à
 // son succès, dans la limite de operatorWait (premier démarrage de Zitadel).
 func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken string) error) error {
-	deadline := time.Now().Add(operatorWait)
+	deadline := in.now().Add(operatorWait)
 	var lastErr error
 	for {
 		admin, found, err := in.cluster.GetSecret(ctx, "zitadel", zitadelAdminSecret)
@@ -136,7 +136,7 @@ func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken str
 				return nil
 			}
 		}
-		if time.Now().After(deadline) {
+		if in.now().After(deadline) {
 			return fmt.Errorf("zitadel: %w", lastErr)
 		}
 		if ctx.Err() != nil {
