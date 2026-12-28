@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -20,9 +19,13 @@ const (
 	gitlabRootUser  = "root"
 	// gitlabOIDCSecret : identifiants de l'application OIDC « gitlab » de Zitadel (clés clientId, clientSecret).
 	gitlabOIDCSecret = "gitlab-oidc"
-	// traefikService : Service du module traefik (Application devzone-traefik), cible des hostAliases.
-	traefikNamespace, traefikService = "traefik", "devzone-traefik"
+	// traefikNamespace : namespace de Traefik, dont le Service est la cible des hostAliases.
+	traefikNamespace = "traefik"
 )
+
+// traefikServices : noms possibles du Service de Traefik, celui du module devzone d'abord, puis celui d'un Traefik
+// adopté (infra-ansible).
+var traefikServices = []string{"devzone-traefik", "traefik"}
 
 // gitlabOIDC : connexion par Zitadel, calculée par la préparation quand la demande la permet.
 type gitlabOIDC struct {
@@ -123,20 +126,11 @@ func (in *Installer) gitlabOIDCSetup(ctx context.Context, req Request) (*gitlabO
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(dependencyWait)
-	for {
-		ip, err := in.cluster.ServiceIP(ctx, traefikNamespace, traefikService)
-		if err == nil && ip != "" {
-			return &gitlabOIDC{ClientID: creds["clientId"], ClientSecret: creds["clientSecret"], TraefikIP: ip}, nil
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("gitlab: service %s/%s has no address", traefikNamespace, traefikService)
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		in.sleep(5 * time.Second)
+	ip, err := in.traefikIP(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("gitlab: %w", err)
 	}
+	return &gitlabOIDC{ClientID: creds["clientId"], ClientSecret: creds["clientSecret"], TraefikIP: ip}, nil
 }
 
 // gitlabOIDCApp trouve ou crée le projet et l'application OIDC « gitlab » ; une application déjà là (Secret

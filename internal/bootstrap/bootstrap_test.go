@@ -30,6 +30,15 @@ type recorder struct {
 	created            []string
 	serviceIPs         map[string]string
 	helm               map[string]bool
+	configMaps         map[string]map[string]string
+	configMapErr       error
+}
+
+func (r *recorder) GetConfigMap(_ context.Context, namespace, name string) (map[string]string, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	data, ok := r.configMaps[namespace+"/"+name]
+	return data, ok, r.configMapErr
 }
 
 func (r *recorder) HelmReleasePresent(_ context.Context, namespace string) (bool, error) {
@@ -99,6 +108,13 @@ func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) erro
 		return errors.New("boom")
 	}
 	r.applied = append(r.applied, obj.GetKind()+"/"+obj.GetName())
+	if obj.GetKind() == "ConfigMap" {
+		if r.configMaps == nil {
+			r.configMaps = map[string]map[string]string{}
+		}
+		data, _, _ := unstructured.NestedStringMap(obj.Object, "data")
+		r.configMaps[obj.GetNamespace()+"/"+obj.GetName()] = data
+	}
 	return nil
 }
 

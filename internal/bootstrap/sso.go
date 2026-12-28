@@ -190,12 +190,13 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 func (in *Installer) traefikIP(ctx context.Context) (string, error) {
 	deadline := time.Now().Add(dependencyWait)
 	for {
-		ip, err := in.cluster.ServiceIP(ctx, traefikNamespace, traefikService)
-		if err == nil && ip != "" {
-			return ip, nil
+		for _, name := range traefikServices {
+			if ip, err := in.cluster.ServiceIP(ctx, traefikNamespace, name); err == nil && ip != "" {
+				return ip, nil
+			}
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("sso: service %s/%s has no address", traefikNamespace, traefikService)
+			return "", fmt.Errorf("traefik: no service with an address in namespace %s", traefikNamespace)
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()

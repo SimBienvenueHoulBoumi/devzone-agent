@@ -33,6 +33,7 @@ var (
 	appResource        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	configMapResource  = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	middlewareResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
@@ -179,6 +180,19 @@ func (k *Kube) GetSecret(ctx context.Context, namespace, name string) (map[strin
 		out[key] = string(decoded)
 	}
 	return out, true, nil
+}
+
+// GetConfigMap lit les données texte d'une ConfigMap ; absente, found est faux.
+func (k *Kube) GetConfigMap(ctx context.Context, namespace, name string) (map[string]string, bool, error) {
+	obj, err := k.dyn.Resource(configMapResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	data, _, err := unstructured.NestedStringMap(obj.Object, "data")
+	return data, err == nil, err
 }
 
 // CreateSecret crée le Secret (Create, jamais Apply : un Secret existant n'est pas réécrit).

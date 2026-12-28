@@ -78,6 +78,8 @@ type Cluster interface {
 	DeleteMiddleware(ctx context.Context, namespace, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
+	// GetConfigMap lit une ConfigMap ; found est faux si elle est absente.
+	GetConfigMap(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
 	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).
 	HelmReleasePresent(ctx context.Context, namespace string) (bool, error)
 }
@@ -96,7 +98,10 @@ type Installer struct {
 	// sources publiques. Recopié dans chaque demande, jamais lu dans une instruction.
 	registry string
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
+	zitadelService string
+
 	phase   string
 	failure string
 	modules []string
@@ -106,7 +111,20 @@ type Installer struct {
 
 // NewInstaller retourne un Installer qui agit sur cluster.
 func NewInstaller(cluster Cluster) *Installer {
-	return &Installer{cluster: cluster, sleep: time.Sleep, zitadel: newZitadelHTTP()}
+	in := &Installer{cluster: cluster, sleep: time.Sleep}
+	in.zitadel = newZitadelHTTPVia(func(context.Context) (string, error) {
+		in.mu.Lock()
+		defer in.mu.Unlock()
+		return zitadelServiceURL(in.zitadelService), nil
+	}, func() {})
+	return in
+}
+
+// setZitadelService choisit le Service de Zitadel appelé depuis le cluster ; vide, celui de devzone.
+func (in *Installer) setZitadelService(service string) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.zitadelService = service
 }
 
 // SetRegistry fait installer Argo CD et les modules depuis le registre de l'organisation (paquet hors ligne).
@@ -189,6 +207,11 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	if err := in.InstallArgoCD(ctx); err != nil {
 		return err
 	}
+	req, err := in.resolveAdoption(ctx, req)
+	if err != nil {
+		return err
+	}
+	in.setZitadelService(req.ZitadelService)
 	in.setPhase(PhaseApplying)
 	in.overrides = map[string]func(Request) map[string]any{}
 	for _, m := range req.Modules {
@@ -244,6 +267,10 @@ func (in *Installer) InstallArgoCD(ctx context.Context) error {
 // installModule installe un module : laissé tel quel s'il est déjà installé hors devzone, sinon namespace et
 // valeurs par défaut, préparation et Application ; l'émetteur autosigné suit cert-manager.
 func (in *Installer) installModule(ctx context.Context, m Module, req Request) error {
+	if m.Name == "sso" && req.ssoAdopted() {
+		in.addExternal(m.Name)
+		return nil
+	}
 	// Pourquoi : sur le cluster qui héberge la console, traefik, cert-manager, cloudnative-pg et zitadel sont
 	// déjà installés par Helm ; une Application Argo CD dans le même namespace se battrait avec eux.
 	external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
