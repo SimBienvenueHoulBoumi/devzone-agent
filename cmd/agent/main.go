@@ -23,6 +23,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/link"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/platform"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/register"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/repair"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/selfupdate"
 )
 
@@ -85,6 +86,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err := installer.SetRegistry(cfg.Registry); err != nil {
 		return fmt.Errorf("DEVZONE_REGISTRY: %w", err)
 	}
+	installerDyn, err := dynamic.NewForConfig(bootstrap.InstallerConfig(restCfg, cfg.PodNamespace))
+	if err != nil {
+		return fmt.Errorf("repair client: %w", err)
+	}
+	repairer := repair.New(installerDyn, func() bool {
+		phase, _, _ := installer.State()
+		return phase == bootstrap.PhaseInstalling || phase == bootstrap.PhaseApplying
+	})
 	base := bootstrap.NewReporter(clientset, dyn, cfg.PodNamespace, installer)
 	collector := cluster.NewCollector(clientset)
 	inventoryCollector := inventory.NewCollector(clientset).WithLogger(logger)
@@ -115,6 +124,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		InventoryCollector: inventoryCollector,
 		Base:               base,
 		Updater:            selfupdate.New(clientset, cfg.PodNamespace, agentDeployment, agentContainer),
+		Repairer:           repairer,
 		SigningPublicKey:   identity.SigningPublicKey,
 		Logger:             logger,
 	})

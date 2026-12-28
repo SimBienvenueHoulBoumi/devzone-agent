@@ -21,6 +21,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/cluster"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/repair"
 )
 
 const (
@@ -65,6 +66,12 @@ type Config struct {
 	Updater interface {
 		Upgrade(ctx context.Context, version string) error
 	}
+	// Repairer runs the repairs the console asks for (#233); when nil, they are refused.
+	Repairer interface {
+		Start(ctx context.Context, id string, req repair.Request) error
+		Results() []repair.Result
+		Kinds() []string
+	}
 	// SigningPublicKey is the Ed25519 public key (base64url) received at registration.
 	// Empty (legacy), no instruction is accepted: the link stays heartbeat-only.
 	SigningPublicKey string
@@ -94,6 +101,9 @@ type heartbeat struct {
 	Base *bootstrap.Status `json:"base,omitempty"`
 	// Health : pression des nœuds, OOMKilled et évictions récents (#217) ; absent si les pods n'ont pu être lus.
 	Health *cluster.Health `json:"health,omitempty"`
+	// RepairKinds : réparations que l'agent sait faire et que le propriétaire a acceptées (#233) ; Repairs : leurs issues.
+	RepairKinds []string        `json:"repairKinds,omitempty"`
+	Repairs     []repair.Result `json:"repairs,omitempty"`
 }
 
 // New validates Config and prepares the link. The platform's HTTP(S) URL
@@ -226,6 +236,12 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mut
 	}
 	if l.cfg.Base != nil {
 		hb.Base = l.cfg.Base.Status(ctx)
+	}
+	if l.cfg.Repairer != nil {
+		if hb.Base != nil && hb.Base.Allowed {
+			hb.RepairKinds = l.cfg.Repairer.Kinds()
+		}
+		hb.Repairs = l.cfg.Repairer.Results()
 	}
 	payload, err := json.Marshal(hb)
 	if err != nil {
