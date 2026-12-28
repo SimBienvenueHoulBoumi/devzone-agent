@@ -203,6 +203,15 @@ func (in *Installer) gitlabOIDCSetup(ctx context.Context, req Request) (*gitlabO
 		if err := in.ensureServiceRoles(ctx, req, gitlabRole); err != nil {
 			return nil, err
 		}
+		// Avant la configuration de GitLab : la connexion ne s'ouvre qu'une fois le rôle exigé par Zitadel.
+		if err := in.withZitadelAdmin(ctx, func(adminToken string) error {
+			return syncGitlabAccess(in.zitadelCall(ctx, req.Host("zitadel"), adminToken))
+		}); err != nil {
+			return nil, err
+		}
+		if err := in.saveAccess(ctx, req); err != nil {
+			return nil, err
+		}
 		oidc.Gated = true
 	}
 	return oidc, nil

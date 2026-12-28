@@ -18,6 +18,11 @@ type roleZitadel struct {
 	down   bool
 	roles  []string
 	grants []projectGrant
+	// projet dédié de GitLab (p2) : rôle exigé, rôles et accès.
+	checked      bool
+	gitlabRoles  []string
+	gitlabGrants []projectGrant
+	total        string
 }
 
 func (z *roleZitadel) api(ctx context.Context, host, token, method, path string, body, out any) (int, error) {
@@ -29,10 +34,34 @@ func (z *roleZitadel) api(ctx context.Context, host, token, method, path string,
 		b, _ := json.Marshal(v)
 		return 200, json.Unmarshal(b, out)
 	}
+	roles, grants := &z.roles, &z.grants
+	if strings.Contains(path, "/projects/p2") || strings.Contains(string(raw), `"projectId":"p2"`) {
+		roles, grants = &z.gitlabRoles, &z.gitlabGrants
+	}
 	switch {
+	case path == "/management/v1/projects/_search" && strings.Contains(string(raw), `"gitlab"`):
+		return reply(map[string]any{"result": []any{map[string]any{"id": "p2", "projectRoleCheck": z.checked}}})
+	case strings.HasPrefix(path, "/management/v1/projects/p2/apps"):
+		path = strings.Replace(path, "/p2/", "/p1/", 1)
+	case method == "PUT" && path == "/management/v1/projects/p2":
+		z.checked = true
+		return 200, nil
+	case method == "POST" && strings.HasPrefix(path, "/management/v1/users/") && strings.HasSuffix(path, "/grants"):
+		user := strings.Split(path, "/")[4]
+		*grants = append(*grants, projectGrant{ID: "n" + user, UserID: user, RoleKeys: []string{"gitlab-user"}})
+		return 200, nil
+	case method == "DELETE" && strings.Contains(path, "/grants/"):
+		var kept []projectGrant
+		for _, g := range z.gitlabGrants {
+			if !strings.HasSuffix(path, "/grants/"+g.ID) {
+				kept = append(kept, g)
+			}
+		}
+		z.gitlabGrants = kept
+		return 200, nil
 	case strings.HasSuffix(path, "/roles/_search"):
 		var list []map[string]string
-		for _, r := range z.roles {
+		for _, r := range *roles {
 			list = append(list, map[string]string{"key": r})
 		}
 		return reply(map[string]any{"result": list})
@@ -42,11 +71,11 @@ func (z *roleZitadel) api(ctx context.Context, host, token, method, path string,
 		}
 		_ = json.Unmarshal(raw, &in)
 		for _, r := range in.Roles {
-			z.roles = append(z.roles, r.Key)
+			*roles = append(*roles, r.Key)
 		}
 		return 200, nil
 	case path == "/management/v1/users/grants/_search":
-		return reply(map[string]any{"result": z.grants})
+		return reply(map[string]any{"result": *grants, "details": map[string]any{"totalResult": z.total}})
 	case method == "PUT" && strings.Contains(path, "/grants/"):
 		var in struct {
 			RoleKeys []string `json:"roleKeys"`
@@ -139,6 +168,50 @@ func TestGitlabRoleRemovedByTheAdministratorStaysRemoved(t *testing.T) {
 	}
 	if contains(z.grants[0].RoleKeys, "gitlab-user") {
 		t.Errorf("role given back: %+v", z.grants[0])
+	}
+}
+
+func gitlabUsers(z *roleZitadel) string {
+	var out []string
+	for _, g := range z.gitlabGrants {
+		out = append(out, g.UserID)
+	}
+	return strings.Join(union(nil, out), ",")
+}
+
+// Pourquoi dans Zitadel : l'adresse de retour de GitLab s'écrit de plusieurs façons, une règle de route se contourne.
+func TestZitadelRefusesGitlabWithoutTheRole(t *testing.T) {
+	_, z, in, req := adoptedGitlab(t)
+	z.gitlabGrants = []projectGrant{{ID: "old", UserID: "u9", RoleKeys: []string{"gitlab-user"}}}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if !z.checked || gitlabUsers(z) != "u1" {
+		t.Fatalf("role check = %v, users = %s", z.checked, gitlabUsers(z))
+	}
+	// Rôle donné à u2 et retiré à u1 dans la console, puis accès suspendu.
+	z.grants[0].RoleKeys, z.grants[1].RoleKeys = []string{superadminRole}, []string{"gitlab-user"}
+	if err := in.SyncAccess(context.Background()); err != nil || gitlabUsers(z) != "u2" {
+		t.Errorf("after the change: %s, %v", gitlabUsers(z), err)
+	}
+	z.grants[1].State = "USER_GRANT_STATE_INACTIVE"
+	if err := in.SyncAccess(context.Background()); err != nil || gitlabUsers(z) != "" {
+		t.Errorf("suspended access kept: %s, %v", gitlabUsers(z), err)
+	}
+}
+
+func TestDoubtfulAnswerRemovesNoAccess(t *testing.T) {
+	_, z, in, req := adoptedGitlab(t)
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	z.grants, z.total = nil, "2"
+	if err := in.SyncAccess(context.Background()); err == nil || gitlabUsers(z) != "u1" {
+		t.Errorf("incomplete list: users = %s, err = %v", gitlabUsers(z), err)
+	}
+	z.down = true
+	if err := in.SyncAccess(context.Background()); err == nil || gitlabUsers(z) != "u1" {
+		t.Errorf("outage: users = %s, err = %v", gitlabUsers(z), err)
 	}
 }
 

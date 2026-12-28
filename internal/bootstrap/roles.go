@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -77,34 +78,18 @@ type projectGrant struct {
 	ID       string   `json:"id"`
 	UserID   string   `json:"userId"`
 	RoleKeys []string `json:"roleKeys"`
+	State    string   `json:"state"`
 }
+
+// active : l'accès n'est pas suspendu dans Zitadel.
+func (g projectGrant) active() bool { return g.State != "USER_GRANT_STATE_INACTIVE" }
 
 // grantServiceRoles crée les rôles manquants et donne aux superadmins un rôle que personne ne porte encore.
 // Pourquoi seulement dans ce cas : un superadmin qui a retiré son propre accès à un service ne le retrouve pas à
 // l'installation suivante, et une installation interrompue entre les deux étapes se termine.
 func grantServiceRoles(call zitadelCaller, projectID string, roles []serviceRole) error {
-	var found struct {
-		Result []struct {
-			Key string `json:"key"`
-		} `json:"result"`
-	}
-	if err := call(http.MethodPost, "/management/v1/projects/"+projectID+"/roles/_search", map[string]any{}, &found); err != nil {
+	if err := addMissingRoles(call, projectID, roles); err != nil {
 		return err
-	}
-	have := map[string]bool{}
-	for _, r := range found.Result {
-		have[r.Key] = true
-	}
-	var missing []any
-	for _, r := range roles {
-		if !have[r.Key] {
-			missing = append(missing, map[string]any{"key": r.Key, "displayName": r.DisplayName})
-		}
-	}
-	if len(missing) > 0 {
-		if err := call(http.MethodPost, "/management/v1/projects/"+projectID+"/roles/_bulk", map[string]any{"roles": missing}, nil); err != nil {
-			return err
-		}
 	}
 	grants, err := projectGrants(call, projectID)
 	if err != nil {
@@ -137,12 +122,43 @@ func grantServiceRoles(call zitadelCaller, projectID string, roles []serviceRole
 	return nil
 }
 
+// addMissingRoles crée dans le projet les rôles qui n'y sont pas.
+func addMissingRoles(call zitadelCaller, projectID string, roles []serviceRole) error {
+	var found struct {
+		Result []struct {
+			Key string `json:"key"`
+		} `json:"result"`
+	}
+	if err := call(http.MethodPost, "/management/v1/projects/"+projectID+"/roles/_search", map[string]any{}, &found); err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, r := range found.Result {
+		have[r.Key] = true
+	}
+	var missing []any
+	for _, r := range roles {
+		if !have[r.Key] {
+			missing = append(missing, map[string]any{"key": r.Key, "displayName": r.DisplayName})
+		}
+	}
+	if len(missing) > 0 {
+		if err := call(http.MethodPost, "/management/v1/projects/"+projectID+"/roles/_bulk", map[string]any{"roles": missing}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // projectGrants lit tous les accès du projet, page par page.
 func projectGrants(call zitadelCaller, projectID string) ([]projectGrant, error) {
 	page := settings.SSOGrantPage
 	var all []projectGrant
 	for offset := 0; ; offset += page {
 		var got struct {
+			Details struct {
+				Total string `json:"totalResult"`
+			} `json:"details"`
 			Result []projectGrant `json:"result"`
 		}
 		if err := call(http.MethodPost, "/management/v1/users/grants/_search", map[string]any{
@@ -153,6 +169,10 @@ func projectGrants(call zitadelCaller, projectID string) ([]projectGrant, error)
 		}
 		all = append(all, got.Result...)
 		if len(got.Result) < page {
+			// Pourquoi : une liste incomplète ferait retirer des accès valides.
+			if total, err := strconv.Atoi(got.Details.Total); err == nil && total > len(all) {
+				return nil, fmt.Errorf("%w: %d accesses listed out of %d", errZitadelNotReady, len(all), total)
+			}
 			return all, nil
 		}
 	}
