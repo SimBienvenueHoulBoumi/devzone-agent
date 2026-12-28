@@ -134,6 +134,7 @@ func (o Options) Request() (bootstrap.Request, error) {
 	if o.Issuer != bootstrap.SelfSignedIssuer {
 		req.Issuer, req.ClusterIssuer = "", o.Issuer
 	}
+	req.SSONamespace, req.ZitadelService = o.SSONamespace, o.ZitadelService
 	return req, nil
 }
 

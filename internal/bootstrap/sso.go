@@ -163,10 +163,7 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 	if setup.TraefikIP, err = in.traefikIP(ctx); err != nil {
 		return err
 	}
-	if in.overrides == nil {
-		in.overrides = map[string]func(Request) map[string]any{}
-	}
-	in.overrides["sso"] = func(r Request) map[string]any { return ssoValuesWith(r, setup) }
+	in.override("sso", func(r Request) map[string]any { return ssoValuesWith(r, setup) })
 	if err := in.waitCRDs(ctx, []string{middlewareCRD}, dependencyWait); err != nil {
 		return err
 	}
@@ -188,14 +185,15 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 
 // traefikIP attend l'adresse du Service Traefik (cible des hostAliases), dans la limite de dependencyWait.
 func (in *Installer) traefikIP(ctx context.Context) (string, error) {
-	deadline := time.Now().Add(dependencyWait)
+	deadline := in.now().Add(dependencyWait)
 	for {
-		ip, err := in.cluster.ServiceIP(ctx, traefikNamespace, traefikService)
-		if err == nil && ip != "" {
-			return ip, nil
+		for _, name := range traefikServices {
+			if ip, err := in.cluster.ServiceIP(ctx, traefikNamespace, name); err == nil && ip != "" {
+				return ip, nil
+			}
 		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("sso: service %s/%s has no address", traefikNamespace, traefikService)
+		if in.now().After(deadline) {
+			return "", fmt.Errorf("traefik: no service with an address in namespace %s", traefikNamespace)
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -499,28 +497,11 @@ func renamedKeys(keys []string) (out []string, changed bool) {
 // ssoMiddlewares : sso-login (connexion par oauth2-proxy), puis par rôle sso-<rôle>-role (403 sans le rôle) et
 // sso-<rôle>, la chaîne à poser sur une route.
 func ssoMiddlewares() []*unstructured.Unstructured {
-	auth := "http://oauth2-proxy." + ssoNamespace + ".svc.cluster.local/"
-	headers := []any{"X-Auth-Request-User", "X-Auth-Request-Email", "X-Auth-Request-Groups"}
-	mw := func(name string, spec map[string]any) *unstructured.Unstructured {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
-			"metadata": map[string]any{"name": name, "namespace": ssoNamespace, "labels": map[string]any{ManagedLabel: "true"}},
-			"spec":     spec,
-		}}
-	}
-	out := []*unstructured.Unstructured{mw("sso-login", map[string]any{"forwardAuth": map[string]any{
-		"address": auth, "trustForwardHeader": true, "authResponseHeaders": headers,
+	out := []*unstructured.Unstructured{ssoMiddleware(ssoNamespace, "sso-login", map[string]any{"forwardAuth": map[string]any{
+		"address": ssoAuthURL(ssoNamespace), "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
 	}})}
 	for _, r := range SSORoles {
-		key := r.Key
-		out = append(out,
-			mw("sso-"+key+"-role", map[string]any{"forwardAuth": map[string]any{
-				"address": auth + "oauth2/auth?allowed_groups=" + key, "trustForwardHeader": true, "authResponseHeaders": headers,
-			}}),
-			mw("sso-"+key, map[string]any{"chain": map[string]any{"middlewares": []any{
-				map[string]any{"name": "sso-login"}, map[string]any{"name": "sso-" + key + "-role"},
-			}}}),
-		)
+		out = append(out, roleMiddlewares(ssoNamespace, r.Key)...)
 	}
 	return out
 }

@@ -33,6 +33,8 @@ var (
 	appResource        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	ingressResource    = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
+	configMapResource  = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	middlewareResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
@@ -181,6 +183,31 @@ func (k *Kube) GetSecret(ctx context.Context, namespace, name string) (map[strin
 	return out, true, nil
 }
 
+// IngressMiddlewares lit l'annotation des middlewares Traefik d'un Ingress.
+func (k *Kube) IngressMiddlewares(ctx context.Context, namespace, name string) (string, error) {
+	obj, err := k.dyn.Resource(ingressResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return obj.GetAnnotations()["traefik.ingress.kubernetes.io/router.middlewares"], nil
+}
+
+// GetConfigMap lit les données texte d'une ConfigMap ; absente, found est faux.
+func (k *Kube) GetConfigMap(ctx context.Context, namespace, name string) (map[string]string, bool, error) {
+	obj, err := k.dyn.Resource(configMapResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	data, _, err := unstructured.NestedStringMap(obj.Object, "data")
+	return data, err == nil, err
+}
+
 // CreateSecret crée le Secret (Create, jamais Apply : un Secret existant n'est pas réécrit).
 func (k *Kube) CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error {
 	_, err := k.dyn.Resource(secretResource).Namespace(obj.GetNamespace()).Create(ctx, obj, metav1.CreateOptions{FieldManager: FieldManager})
@@ -246,7 +273,8 @@ type ModuleStatus struct {
 	Sync   string `json:"sync"`
 	Health string `json:"health"`
 	// Message : cause d'un module qui n'est pas sain (message de santé d'Argo CD ou première ressource en
-	// échec), au plus maxModuleMessage caractères ; vide pour un module sain.
+	// échec), ou avertissement d'un module sain mais incomplet (sans connexion unique) ; au plus
+	// maxModuleMessage caractères, vide sans rien à signaler.
 	Message string `json:"message,omitempty"`
 	// URL : adresse publique du module (première adresse https qu'Argo CD tire de ses Ingress) ; vide sans Ingress.
 	URL string `json:"url,omitempty"`
@@ -318,9 +346,11 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 func (r *Reporter) Status(ctx context.Context) *Status {
 	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
 	var external, requested []string
+	var warnings map[string]string
 	if r.installer != nil {
 		st.Phase, st.Error, requested = r.installer.State()
 		external = r.installer.External()
+		warnings = r.installer.Warnings()
 	}
 	running := st.Phase == PhaseInstalling || st.Phase == PhaseApplying
 	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
@@ -356,8 +386,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 	for _, app := range list.Items {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
-		st.Modules = append(st.Modules, ModuleStatus{Name: app.GetLabels()[ModuleLabel], Sync: sync, Health: health,
-			Message: healthCause(app.Object, health), URL: moduleURL(app.Object)})
+		name := app.GetLabels()[ModuleLabel]
+		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
+			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object)})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -413,8 +444,13 @@ func healthCause(app map[string]any, health string) string {
 			break
 		}
 	}
+	return shortMessage(msg)
+}
+
+// shortMessage coupe un message à maxModuleMessage caractères.
+func shortMessage(msg string) string {
 	if r := []rune(msg); len(r) > maxModuleMessage {
-		msg = string(r[:maxModuleMessage-1]) + "…"
+		return string(r[:maxModuleMessage-1]) + "…"
 	}
 	return msg
 }

@@ -21,8 +21,6 @@ const (
 	operatorSecret = "devzone-org-operator-zitadel"
 	// operatorUser : compte machine Zitadel de l'opérateur, rôle d'instance en lecture seule.
 	operatorUser = "devzone-org-operator"
-	// zitadelInternalURL : service du chart Zitadel ; l'en-tête Host porte le domaine externe.
-	zitadelInternalURL = "http://" + ZitadelService + ".zitadel.svc.cluster.local:8080"
 	// zitadelAdminSecret : jeton du compte machine iam-admin, écrit par le chart Zitadel à sa première installation.
 	zitadelAdminSecret = "iam-admin-pat"
 	// operatorWait : premier démarrage de Zitadel (base, migration, compte iam-admin) ; reste sous runTimeout.
@@ -31,11 +29,6 @@ const (
 
 // zitadelAPI : appel JSON à Zitadel ; status est le code HTTP de la réponse.
 type zitadelAPI func(ctx context.Context, host, token, method, path string, in, out any) (status int, err error)
-
-// newZitadelHTTP appelle Zitadel par son service interne (l'agent tourne dans le cluster).
-func newZitadelHTTP() zitadelAPI {
-	return newZitadelHTTPVia(func(context.Context) (string, error) { return zitadelInternalURL, nil }, func() {})
-}
 
 // newZitadelHTTPVia appelle Zitadel à l'adresse que donne base ; un échec de connexion appelle broken, qui
 // permet de rouvrir l'accès (redirection de port depuis un poste) à l'appel suivant.
@@ -81,7 +74,7 @@ func newZitadelHTTPVia(base func(ctx context.Context) (string, error), broken fu
 func operatorKustomize(req Request) map[string]any {
 	patch := []map[string]any{{
 		"op": "replace", "path": "/spec/template/spec/containers/0/args",
-		"value": []string{"--zitadel-url=" + zitadelInternalURL, "--zitadel-host=" + req.Host("zitadel")},
+		"value": []string{"--zitadel-url=" + req.zitadelURL(), "--zitadel-host=" + req.Host("zitadel")},
 	}}
 	raw, _ := json.Marshal(patch)
 	return map[string]any{
@@ -98,7 +91,7 @@ func operatorKustomize(req Request) map[string]any {
 func operatorChartValues(req Request) map[string]any {
 	return map[string]any{
 		"image":       req.Image(operatorImage + ":" + pinned("devzone-org-operator")),
-		"zitadelUrl":  zitadelInternalURL,
+		"zitadelUrl":  req.zitadelURL(),
 		"zitadelHost": req.Host("zitadel"),
 	}
 }
@@ -129,7 +122,7 @@ func operatorPrepare(ctx context.Context, in *Installer, req Request) error {
 // withZitadelAdmin attend le jeton iam-admin-pat écrit par le chart Zitadel puis appelle f avec lui, jusqu'à
 // son succès, dans la limite de operatorWait (premier démarrage de Zitadel).
 func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken string) error) error {
-	deadline := time.Now().Add(operatorWait)
+	deadline := in.now().Add(operatorWait)
 	var lastErr error
 	for {
 		admin, found, err := in.cluster.GetSecret(ctx, "zitadel", zitadelAdminSecret)
@@ -143,7 +136,7 @@ func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken str
 				return nil
 			}
 		}
-		if time.Now().After(deadline) {
+		if in.now().After(deadline) {
 			return fmt.Errorf("zitadel: %w", lastErr)
 		}
 		if ctx.Err() != nil {

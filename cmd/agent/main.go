@@ -121,6 +121,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Accès aux services : rôles donnés ou retirés dans la console, appliqués même quand la console est coupée.
+	go installer.KeepAccess(ctx, base.Allowed, logger)
 	return l.Run(ctx)
 }
 

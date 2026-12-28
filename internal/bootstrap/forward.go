@@ -33,7 +33,9 @@ const (
 func (in *Installer) UseZitadelForward(cfg *rest.Config, service string) {
 	f := &serviceForward{cfg: cfg, namespace: "zitadel", service: service, port: zitadelPort}
 	in.zitadel = newZitadelHTTPVia(f.url, f.close)
-	in.closeForward = f.close
+	n := &serviceForward{cfg: cfg, namespace: nexusNamespace, service: nexusService, port: nexusPort}
+	in.nexus = newNexusHTTP(n.url, n.close)
+	in.closeForward = func() { f.close(); n.close() }
 }
 
 // Close ferme la redirection de port vers Zitadel, s'il y en a une.
@@ -62,7 +64,7 @@ func (f *serviceForward) url(ctx context.Context) (string, error) {
 	}
 	base, stop, err := forwardService(ctx, f.cfg, f.namespace, f.service, f.port)
 	if err != nil {
-		return "", fmt.Errorf("%w: forward %s/%s: %v", errZitadelNotReady, f.namespace, f.service, err)
+		return "", fmt.Errorf("%w: forward %s/%s: %v", errServiceNotReady(f.namespace), f.namespace, f.service, err)
 	}
 	f.base, f.stop = base, stop
 	return base, nil
@@ -127,6 +129,16 @@ func forwardService(ctx context.Context, cfg *rest.Config, namespace, service st
 	}
 	return "http://127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), stop, nil
 }
+
+// errServiceNotReady : erreur d'attente du service visé.
+func errServiceNotReady(namespace string) error {
+	if namespace == nexusNamespace {
+		return errNexusNotReady
+	}
+	return errZitadelNotReady
+}
+
+var errNexusNotReady = errors.New("nexus not ready")
 
 // readyPod : premier pod en marche dont la condition Ready est vraie.
 func readyPod(pods []corev1.Pod) (*corev1.Pod, error) {
