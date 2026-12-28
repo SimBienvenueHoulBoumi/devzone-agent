@@ -56,6 +56,7 @@ func newRepairer(t *testing.T, objs ...runtime.Object) (*Repairer, *dynamicfake.
 	t.Helper()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		appResource: "ApplicationList", workloads["StatefulSet"]: "StatefulSetList", workloads["Deployment"]: "DeploymentList",
+		podResource: "PodList", replicaSetResource: "ReplicaSetList", nodeResource: "NodeList",
 	}, objs...)
 	r := New(dyn, func() bool { return false })
 	r.sleep = func(context.Context, time.Duration) { time.Sleep(time.Millisecond) }

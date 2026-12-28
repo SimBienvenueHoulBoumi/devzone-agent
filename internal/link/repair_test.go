@@ -41,6 +41,9 @@ func TestRepairAnswer(t *testing.T) {
 		{"refused without a target", true, nil, "kind=resync", "invalid_target"},
 		{"refused on a protected target", true, repair.ErrProtected, resync, "protected"},
 		{"refused while another one runs", true, repair.ErrBusy, resync, "busy"},
+		{"refused without a previous version", true, repair.ErrNoPreviousVersion, resync, "no_previous_version"},
+		{"refused without a memory limit", true, repair.ErrNoMemoryLimit, resync, "no_memory_limit"},
+		{"refused at the ceiling", true, repair.ErrLimitReached, resync, "limit_reached"},
 		{"reported when the cluster refuses", true, errors.New("forbidden"), resync, "failed"},
 	}
 	for _, tt := range tests {

@@ -178,7 +178,8 @@ func (l *Link) upgradeAnswer(ctx context.Context, ins instruction.Instruction) b
 }
 
 // repairAnswer lance une réparation signée ; son issue vérifiée suit dans les messages de vie.
-// Refus : not_allowed (sans opt-in), unsupported, invalid_target, protected, busy, failed.
+// Refus : not_allowed (sans opt-in), unsupported, invalid_target, protected, busy, no_previous_version,
+// no_memory_limit, limit_reached, failed.
 func (l *Link) repairAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
 	resp := bootstrapResponse{Type: instruction.TypeRepair, Nonce: ins.Nonce}
 	if l.cfg.Repairer == nil || l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
@@ -202,6 +203,12 @@ func (l *Link) repairAnswer(ctx context.Context, ins instruction.Instruction) bo
 		resp.Error = "protected"
 	case errors.Is(err, repair.ErrBusy):
 		resp.Error = "busy"
+	case errors.Is(err, repair.ErrNoPreviousVersion):
+		resp.Error = "no_previous_version"
+	case errors.Is(err, repair.ErrNoMemoryLimit):
+		resp.Error = "no_memory_limit"
+	case errors.Is(err, repair.ErrLimitReached):
+		resp.Error = "limit_reached"
 	default:
 		l.cfg.Logger.Warn("repair failed to start", "target", req.Target(), "err", err)
 		resp.Error = "failed"
