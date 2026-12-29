@@ -151,8 +151,12 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 		if err := ssoMigrateRenamedRoles(call, projectID); err != nil {
 			return err
 		}
-		if err := ssoGrantAdmin(call, projectID); err != nil {
+		found, err := ssoGrantAdmin(call, projectID, zitadelAdminUser+"@"+zitadelFirstOrg+"."+req.Host("zitadel"))
+		if err != nil {
 			return err
+		}
+		if !found {
+			in.warn("sso", "first administrator not found in Zitadel: give the roles "+SSORoles[0].Key+" and "+superadminRole+" to an account there")
 		}
 		setup.ProjectID = projectID
 		return nil
@@ -382,18 +386,25 @@ func oidcApp(call zitadelCaller, projectID, name, redirect, logout string) (clie
 	return app.ClientID, app.ClientSecret, nil
 }
 
-// ssoGrantAdmin donne au premier administrateur humain (compte admin de Zitadel) tous les rôles du projet.
-func ssoGrantAdmin(call zitadelCaller, projectID string) error {
-	search := map[string]any{"queries": []any{map[string]any{
-		"userNameQuery": map[string]any{"userName": zitadelAdminUser, "method": "TEXT_QUERY_METHOD_EQUALS"},
-	}}}
+// ssoGrantAdmin donne au premier administrateur humain (compte admin de Zitadel) tous les rôles du projet ; false s'il
+// n'existe pas (Zitadel installé hors devzone : son administrateur garde ses propres rôles).
+// Pourquoi l'identifiant complet d'abord : Zitadel peut ranger le compte sous « admin@<organisation>.<hôte> ». Jamais
+// par préfixe : un compte admin@ailleurs, créé par un tiers, recevrait l'administration.
+func ssoGrantAdmin(call zitadelCaller, projectID, loginName string) (bool, error) {
 	var users idList
-	if err := call(http.MethodPost, "/management/v1/users/_search", search, &users); err != nil {
-		return err
+	for _, query := range []map[string]any{
+		{"loginNameQuery": map[string]any{"loginName": loginName, "method": "TEXT_QUERY_METHOD_EQUALS"}},
+		{"userNameQuery": map[string]any{"userName": zitadelAdminUser, "method": "TEXT_QUERY_METHOD_EQUALS"}},
+	} {
+		if err := call(http.MethodPost, "/management/v1/users/_search", map[string]any{"queries": []any{query}}, &users); err != nil {
+			return false, err
+		}
+		if len(users.Result) > 0 {
+			break
+		}
 	}
 	if len(users.Result) == 0 {
-		// Zitadel adopté (installé hors devzone) : son administrateur garde ses propres rôles.
-		return nil
+		return false, nil
 	}
 	userID := users.Result[0].ID
 	want := make([]string, 0, len(SSORoles))
@@ -411,17 +422,17 @@ func ssoGrantAdmin(call zitadelCaller, projectID string) error {
 		map[string]any{"projectIdQuery": map[string]any{"projectId": projectID}},
 	}}
 	if err := call(http.MethodPost, "/management/v1/users/grants/_search", grantSearch, &grants); err != nil {
-		return err
+		return false, err
 	}
 	if len(grants.Result) == 0 {
-		return call(http.MethodPost, "/management/v1/users/"+userID+"/grants", map[string]any{"projectId": projectID, "roleKeys": want}, nil)
+		return true, call(http.MethodPost, "/management/v1/users/"+userID+"/grants", map[string]any{"projectId": projectID, "roleKeys": want}, nil)
 	}
 	have := union(grants.Result[0].RoleKeys, want)
 	if len(have) == len(grants.Result[0].RoleKeys) {
-		return nil
+		return true, nil
 	}
 	// Pourquoi l'union : des rôles donnés à la main depuis Zitadel ne sont jamais retirés.
-	return call(http.MethodPut, "/management/v1/users/"+userID+"/grants/"+grants.Result[0].ID, map[string]any{"roleKeys": have}, nil)
+	return true, call(http.MethodPut, "/management/v1/users/"+userID+"/grants/"+grants.Result[0].ID, map[string]any{"roleKeys": have}, nil)
 }
 
 // ssoMigrateRenamedRoles remplace, dans chaque accès du projet, l'ancienne clé d'un rôle renommé par la nouvelle,

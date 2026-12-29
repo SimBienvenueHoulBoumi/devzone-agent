@@ -96,6 +96,11 @@ func TestRunPreparesZitadelWithGeneratedSecrets(t *testing.T) {
 				User struct{ Password string }
 			}
 		}
+		DefaultInstance struct {
+			LoginPolicy struct {
+				AllowRegister *bool `json:"AllowRegister" yaml:"AllowRegister"`
+			}
+		}
 		FirstInstance struct {
 			Org struct {
 				Human struct {
@@ -112,6 +117,9 @@ func TestRunPreparesZitadelWithGeneratedSecrets(t *testing.T) {
 		cfg.FirstInstance.Org.Human.Password != rec.secrets["zitadel/zitadel-admin"]["password"] ||
 		cfg.FirstInstance.Org.Human.Email.Address != "admin@example.org" {
 		t.Errorf("config.yaml not consistent with the generated secrets: %+v", cfg)
+	}
+	if open := cfg.DefaultInstance.LoginPolicy.AllowRegister; open == nil || *open {
+		t.Error("sign-up left open on a new platform")
 	}
 	db, app := -1, -1
 	for i, a := range rec.applied {
