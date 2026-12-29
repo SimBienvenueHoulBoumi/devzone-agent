@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -92,7 +91,7 @@ func TestConfigObjects(t *testing.T) {
 func TestInstallArgoCDAppliesCRDsThenTheRest(t *testing.T) {
 	rec := &recorder{notReady: 1}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	if err := in.InstallArgoCD(context.Background()); err != nil {
 		t.Fatalf("InstallArgoCD: %v", err)
 	}

@@ -232,6 +232,9 @@ func (in *Installer) reinstallWarned(ctx context.Context, req Request) error {
 			return err
 		}
 	}
+	if _, ok := warned[argocdAccess]; ok {
+		in.openArgoCD(ctx, req)
+	}
 	return nil
 }
 
@@ -255,7 +258,8 @@ func ApplicationName(m Module) string {
 // Run installe Argo CD puis les Applications des modules ; appelée par Start, exposée pour les tests.
 // Ordre : namespace, CRD, attente de leur établissement, reste d'Argo CD, classes de priorité, puis par module
 // (ordre du catalogue) : namespace et valeurs par défaut, préparation (secrets générés, base) et Application ;
-// l'émetteur autosigné suit cert-manager ; avec Kyverno, les politiques de priorité viennent en dernier.
+// l'émetteur autosigné suit cert-manager ; avec Kyverno, les politiques de priorité suivent les modules. L'adresse
+// d'Argo CD vient en dernier : elle a besoin de Traefik, de cert-manager et de Zitadel.
 func (in *Installer) Run(ctx context.Context, req Request) error {
 	req.Registry = in.registry
 	if req.Registry != "" {
@@ -286,7 +290,11 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 			return err
 		}
 	}
-	return in.applyPriorityPolicies(ctx, req)
+	if err := in.applyPriorityPolicies(ctx, req); err != nil {
+		return err
+	}
+	in.openArgoCD(ctx, req)
+	return nil
 }
 
 // InstallArgoCD installe Argo CD (namespace, CRD attendues, reste du manifeste) et les classes de priorité.
@@ -296,6 +304,7 @@ func (in *Installer) InstallArgoCD(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("argo cd manifest: %w", err)
 	}
+	dropAccessKeys(objs)
 	if in.registry != "" {
 		for _, o := range objs {
 			mirrorPodImages(o.Object, in.registry)

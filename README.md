@@ -181,6 +181,11 @@ La commande, lancée avec le kubeconfig de l'administrateur du cluster :
 6. génère une seule fois le jeton des sondes et la clé qui signe les instructions envoyées aux agents : une
    relance met la console à jour sans les changer.
 
+Argo CD s'ouvre sur `https://argocd.<domaine>` avec la même session (`internal/bootstrap/argocd_access.go`), en dernière
+étape de chaque installation, s'il y a un domaine, un SSO et un émetteur de certificats ; sinon il reste fermé. Le rôle
+`argocd-read` donne la lecture, `argocd-admin` l'administration ; sans l'un d'eux, rien n'est visible. Le compte admin
+local est fermé avant que l'adresse s'ouvre ; secours : `argocd admin dashboard -n argocd` avec le kubeconfig.
+
 Adoption d'une installation existante (cluster déjà équipé de son autorité et de son SSO, comme le poste de
 développement installé par infra-ansible) : `--cluster-issuer <nom>` utilise ce ClusterIssuer pour les certificats au
 lieu de créer l'autorité autosignée ; `--sso-namespace <ns>` réutilise les middlewares `sso-<rôle>` déjà présents dans

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -75,7 +74,7 @@ func TestRandomSecretsAreLongAndDistinct(t *testing.T) {
 func TestRunPreparesZitadelWithGeneratedSecrets(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, err := ParseRequest("modules=traefik,cloudnative-pg,zitadel;domain=example.org")
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +167,7 @@ func TestApplicationValuesFollowTheRequest(t *testing.T) {
 func TestRunAppliesTheSelfSignedIssuerAfterCertManager(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=cert-manager;issuer=selfsigned")
 	if err := in.Run(context.Background(), req); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -184,7 +183,7 @@ func TestRunAppliesTheSelfSignedIssuerAfterCertManager(t *testing.T) {
 func TestRunPreparesMonitoringWithAGeneratedGrafanaAdmin(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, err := ParseRequest("modules=traefik,monitoring;domain=example.org")
 	if err != nil {
 		t.Fatalf("ParseRequest: %v", err)
@@ -284,7 +283,7 @@ func (f *fakeZitadel) api(_ context.Context, host, token, method, path string, _
 func TestOperatorPrepareCreatesTheReadOnlyAccountOnce(t *testing.T) {
 	rec := &recorder{secrets: map[string]map[string]string{"zitadel/iam-admin-pat": {"pat": "admin-pat"}}}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	fake := &fakeZitadel{notReady: 2}
 	in.zitadel = fake.api
 	req, err := ParseRequest("modules=traefik,cloudnative-pg,zitadel,devzone-org-operator;domain=example.org")
@@ -353,7 +352,7 @@ func TestOperatorApplicationUsesTheGitKustomizeSource(t *testing.T) {
 func TestRunPreparesGitlabWithItsDatabaseAndRootAccount(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab;domain=example.org")
 	if err != nil {
 		t.Fatal(err)
@@ -430,7 +429,7 @@ func gitlabOIDCRecorder() *recorder {
 func TestGitlabSignsInWithZitadelBehindTheSelfSignedCA(t *testing.T) {
 	rec := gitlabOIDCRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	fake := &fakeZitadel{}
 	in.zitadel = fake.api
 	req, err := ParseRequest("modules=traefik,cert-manager,cloudnative-pg,zitadel,gitlab;domain=example.org;issuer=selfsigned")
@@ -474,7 +473,7 @@ func TestGitlabSignsInWithZitadelBehindTheSelfSignedCA(t *testing.T) {
 func TestGitlabRegeneratesTheClientSecretOfAnExistingApp(t *testing.T) {
 	rec := gitlabOIDCRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	in.zitadel = (&fakeZitadel{existing: true}).api
 	req, _ := ParseRequest("modules=traefik,cert-manager,cloudnative-pg,zitadel,gitlab;domain=example.org;issuer=selfsigned")
 	if err := in.Run(context.Background(), req); err != nil {
@@ -488,7 +487,7 @@ func TestGitlabRegeneratesTheClientSecretOfAnExistingApp(t *testing.T) {
 func TestGitlabWithoutIssuerKeepsTheLocalSignIn(t *testing.T) {
 	rec := gitlabOIDCRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	fake := &fakeZitadel{}
 	in.zitadel = fake.api
 	req, _ := ParseRequest("modules=traefik,cloudnative-pg,zitadel,gitlab;domain=example.org")
@@ -519,7 +518,7 @@ func (in *Installer) gitlabApplicationForTest(t *testing.T, req Request) map[str
 func TestRunAppliesPrioritiesAndDefaultsOnTheUserCluster(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=kyverno,harbor")
 	if err := in.Run(context.Background(), req); err != nil {
 		t.Fatalf("Run: %v", err)
