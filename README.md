@@ -75,7 +75,12 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
 - **Instruction `repair`** : une réparation d'une liste fermée, qui ne supprime rien :
   `kind=restart;namespace=gitlab;workload=StatefulSet/devzone-gitlab` (redémarrage progressif) ou
   `kind=resync;module=gitlab` (retour à la configuration par Argo CD, sans suppression). Cibles : les charges des
-  modules installés par devzone et la console. Refus : `not_allowed` (pas d'opt-in), `unsupported`, `invalid_target`,
+  modules installés par devzone et la console. Deux actions attendent l'accord d'un membre, sur une liste fermée :
+  `kind=rollback` (console seulement : version précédente gardée par le cluster) et `kind=set-memory` (GitLab jusqu'à
+  12 Gio, console jusqu'à 1 Gio : limite relevée de moitié, jamais au-delà des trois quarts de la plus grande machine).
+  L'agent calcule lui-même la version et la limite. Refus propres : `no_previous_version`, `no_memory_limit`,
+  `limit_reached`. Une mise à jour de la plateforme rétablit la version et la limite déclarées. Le pod en panne d'un
+  StatefulSet est supprimé pour que Kubernetes le recrée ; ses volumes restent. Refus : `not_allowed` (pas d'opt-in), `unsupported`, `invalid_target`,
   `protected` (base de données, `kube-system`, `argocd`, annotation `devzone.sentinel/repair=false`), `busy` (déjà en
   cours), `failed`. L'issue vérifiée (`running`, `repaired`, `not_repaired` et sa raison) suit dans les messages de vie
   (`repairs`), gardée une heure ; `repairKinds` y annonce ce que l'agent sait faire.

@@ -60,6 +60,7 @@ var (
 )
 
 var (
+	podResource = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 	appResource = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	workloads   = map[string]schema.GroupVersionResource{
 		"Deployment":  {Group: "apps", Version: "v1", Resource: "deployments"},
@@ -75,7 +76,7 @@ var (
 // Request est une réparation signée.
 type Request struct {
 	Kind string
-	// Namespace, WorkloadKind et Name désignent la charge à redémarrer (restart).
+	// Namespace, WorkloadKind et Name désignent une charge (toutes les actions sauf resync).
 	Namespace, WorkloadKind, Name string
 	// Module désigne le module à resynchroniser (resync).
 	Module string
@@ -89,7 +90,7 @@ func (r Request) Target() string {
 	return r.Namespace + "/" + r.WorkloadKind + "/" + r.Name
 }
 
-// Parse lit « kind=restart;namespace=…;workload=StatefulSet/… » ou « kind=resync;module=… ».
+// Parse lit « kind=restart;namespace=…;workload=StatefulSet/… » (de même pour rollback et set-memory) ou « kind=resync;module=… ».
 func Parse(params string) (Request, error) {
 	fields := map[string]string{}
 	for _, part := range strings.Split(params, ";") {
@@ -101,7 +102,7 @@ func Parse(params string) (Request, error) {
 	}
 	req := Request{Kind: fields["kind"]}
 	switch req.Kind {
-	case KindRestart:
+	case KindRestart, KindRollback, KindSetMemory:
 		req.Namespace = fields["namespace"]
 		req.WorkloadKind, req.Name, _ = strings.Cut(fields["workload"], "/")
 		if _, ok := workloads[req.WorkloadKind]; !ok || len(fields) != 3 ||
@@ -156,7 +157,9 @@ func New(dyn dynamic.Interface, installing func() bool) *Repairer {
 }
 
 // Kinds liste les réparations que cet agent sait faire.
-func (r *Repairer) Kinds() []string { return []string{KindRestart, KindResync} }
+func (r *Repairer) Kinds() []string {
+	return []string{KindRestart, KindResync, KindRollback, KindSetMemory}
+}
 
 // Results renvoie les réparations en cours et celles de la dernière heure, la plus ancienne d'abord.
 func (r *Repairer) Results() []Result {
@@ -270,38 +273,75 @@ func (r *Repairer) act(ctx context.Context, req Request) (check, error) {
 		return r.restart(ctx, req)
 	case KindResync:
 		return r.resync(ctx, req)
+	case KindRollback:
+		return r.rollback(ctx, req)
+	case KindSetMemory:
+		return r.setMemory(ctx, req)
 	}
 	return nil, ErrUnsupported
 }
 
-func (r *Repairer) restart(ctx context.Context, req Request) (check, error) {
+// workload lit la charge visée, si devzone l'a installée et si rien n'interdit d'y toucher.
+func (r *Repairer) workload(ctx context.Context, req Request) (dynamic.ResourceInterface, *unstructured.Unstructured, error) {
 	if protectedNamespaces[req.Namespace] {
-		return nil, ErrProtected
+		return nil, nil, ErrProtected
 	}
 	if err := r.ownedByDevzone(ctx, req); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	client := r.dyn.Resource(workloads[req.WorkloadKind]).Namespace(req.Namespace)
 	obj, err := client.Get(ctx, req.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, ErrInvalidTarget
+		return nil, nil, ErrInvalidTarget
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", req.Target(), err)
+		return nil, nil, fmt.Errorf("read %s: %w", req.Target(), err)
 	}
 	if protected(obj) {
-		return nil, ErrProtected
+		return nil, nil, ErrProtected
 	}
-	// Arrêtée exprès (zéro réplique) : la redémarrer n'aurait pas de sens.
+	// Arrêtée exprès (zéro réplique) : la réparer n'aurait pas de sens.
 	if wanted(obj) == 0 {
-		return nil, ErrInvalidTarget
+		return nil, nil, ErrInvalidTarget
+	}
+	return client, obj, nil
+}
+
+func (r *Repairer) restart(ctx context.Context, req Request) (check, error) {
+	client, _, err := r.workload(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartedAt, r.now().UTC().Format(time.RFC3339Nano))
 	patched, err := client.Patch(ctx, req.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: bootstrap.FieldManager})
 	if err != nil {
 		return nil, fmt.Errorf("restart %s: %w", req.Target(), err)
 	}
-	generation := patched.GetGeneration()
+	return r.rollout(client, req, patched.GetGeneration()), nil
+}
+
+// update écrit la charge modifiée ; une version changée entre-temps par un autre n'est jamais écrasée.
+func (r *Repairer) update(ctx context.Context, client dynamic.ResourceInterface, obj *unstructured.Unstructured, req Request) (check, error) {
+	updated, err := client.Update(ctx, obj, metav1.UpdateOptions{FieldManager: bootstrap.FieldManager})
+	if err := written(updated, err); err != nil {
+		return nil, err
+	}
+	return r.rollout(client, req, updated.GetGeneration()), nil
+}
+
+// written traduit l'échec d'une écriture : un conflit signifie qu'un autre modifie la cible.
+func written(_ *unstructured.Unstructured, err error) error {
+	if apierrors.IsConflict(err) {
+		return ErrBusy
+	}
+	if err != nil {
+		return fmt.Errorf("write the repair: %w", err)
+	}
+	return nil
+}
+
+// rollout suit le remplacement des pods depuis la génération donnée.
+func (r *Repairer) rollout(client dynamic.ResourceInterface, req Request, generation int64) check {
 	return func(ctx context.Context) (bool, string) {
 		obj, err := client.Get(ctx, req.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -310,8 +350,69 @@ func (r *Repairer) restart(ctx context.Context, req Request) (check, error) {
 		if err != nil {
 			return false, err.Error()
 		}
-		return rolledOut(obj, generation)
-	}, nil
+		return r.rolledOut(ctx, obj, generation)
+	}
+}
+
+// rolledOut lit l'avancement et débloque un StatefulSet dont le pod en panne n'est pas remplacé.
+func (r *Repairer) rolledOut(ctx context.Context, obj *unstructured.Unstructured, generation int64) (bool, string) {
+	done, failure := rolledOut(obj, generation)
+	if !done && obj.GetKind() == "StatefulSet" {
+		if err := r.replaceStuckPods(ctx, obj, generation); err != nil {
+			return false, err.Error()
+		}
+	}
+	return done, failure
+}
+
+// replaceStuckPods supprime les pods en panne restés sur l'ancien modèle. Pourquoi : un StatefulSet attend que son pod
+// soit prêt avant de le remplacer, donc un pod en panne garderait l'ancien modèle pour toujours. Les volumes restent.
+func (r *Repairer) replaceStuckPods(ctx context.Context, set *unstructured.Unstructured, generation int64) error {
+	observed, _, _ := unstructured.NestedInt64(set.Object, "status", "observedGeneration")
+	revision, _, _ := unstructured.NestedString(set.Object, "status", "updateRevision")
+	if observed < generation || revision == "" {
+		return nil
+	}
+	client := r.dyn.Resource(podResource).Namespace(set.GetNamespace())
+	pods, err := client.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("read the pods: %w", err)
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if !metav1.IsControlledBy(pod, set) || pod.GetDeletionTimestamp() != nil ||
+			pod.GetLabels()["controller-revision-hash"] == revision || !stuck(pod) {
+			continue
+		}
+		uid := pod.GetUID()
+		err := client.Delete(ctx, pod.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("replace the pod %s: %w", pod.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// stuck : pod pas prêt, et dont aucun conteneur n'est en train de démarrer (GitLab migre sa base au démarrage :
+// l'interrompre serait risqué).
+func stuck(pod *unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(pod.Object, "status", "conditions")
+	for _, item := range conditions {
+		if c, _ := item.(map[string]any); c["type"] == "Ready" && c["status"] == "True" {
+			return false
+		}
+	}
+	for _, field := range []string{"initContainerStatuses", "containerStatuses"} {
+		list, _, _ := unstructured.NestedSlice(pod.Object, "status", field)
+		for _, item := range list {
+			c, _ := item.(map[string]any)
+			_, running, _ := unstructured.NestedMap(c, "state", "running")
+			if started, _ := c["started"].(bool); running && !started {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ownedByDevzone accepte la console et les charges listées par l'Application d'un module devzone.
