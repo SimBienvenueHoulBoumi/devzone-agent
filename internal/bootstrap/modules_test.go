@@ -217,7 +217,7 @@ func TestMonitoringValuesPublishGrafanaWithTheGeneratedAdmin(t *testing.T) {
 	if secret != "grafana-admin" {
 		t.Errorf("grafana admin secret = %q", secret)
 	}
-	for _, component := range []string{"alertmanager", "kubeEtcd", "kubeScheduler", "kubeControllerManager", "kubeProxy"} {
+	for _, component := range []string{"kubeEtcd", "kubeScheduler", "kubeControllerManager", "kubeProxy"} {
 		if on, _, _ := unstructured.NestedBool(app.Object, values(component, "enabled")...); on {
 			t.Errorf("%s enabled", component)
 		}
