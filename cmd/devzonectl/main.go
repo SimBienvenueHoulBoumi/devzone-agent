@@ -562,7 +562,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 		return err
 	}
 	fmt.Fprintln(out, "✔ base modules healthy")
-	for _, name := range opts.Modules() {
+	for _, name := range append(opts.Modules(), "argocd") {
 		if w := target.Warnings()[name]; w != "" {
 			fmt.Fprintf(out, "⚠ %s: %s (run the command again to retry)\n", name, w)
 		}

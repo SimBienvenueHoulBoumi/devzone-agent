@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 // membersZitadel extends the sso fake with the machine user, its organization roles and its token.
@@ -51,7 +50,7 @@ func (z *membersZitadel) api(ctx context.Context, host, token, method, path stri
 func TestConsoleMembersAccountIsCreatedWithItsTokenOnce(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &membersZitadel{ssoZitadel: ssoZitadel{project: true}}
 	in.zitadel = z.api
 	if err := in.EnsureConsoleMembers(context.Background(), "example.org", "devzone-sentinel"); err != nil {
@@ -83,7 +82,7 @@ func TestConsoleMembersAccountIsCreatedWithItsTokenOnce(t *testing.T) {
 func TestConsoleMembersAccountRolesAreRealigned(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &membersZitadel{ssoZitadel: ssoZitadel{project: true}, user: true, roles: []string{"ORG_OWNER"}}
 	in.zitadel = z.api
 	if err := in.EnsureConsoleMembers(context.Background(), "example.org", "devzone-sentinel"); err != nil {
