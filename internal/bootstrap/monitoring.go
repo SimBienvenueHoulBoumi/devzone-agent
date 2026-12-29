@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 )
 
@@ -50,7 +51,18 @@ func monitoringPrepare(ctx context.Context, in *Installer, req Request) error {
 		in.warn("monitoring", "single sign-on not set up, local sign-in only: "+err.Error())
 		return nil
 	}
-	in.override("monitoring", func(r Request) map[string]any { return monitoringValuesWith(r, ip) })
+	creds, _, err := in.cluster.GetSecret(ctx, monitoringNamespace, grafanaOIDCSecret)
+	if err != nil {
+		return err
+	}
+	in.override("monitoring", func(r Request) map[string]any {
+		values := monitoringValuesWith(r, ip)
+		// Pourquoi : les identifiants sont lus au démarrage ; sans cette empreinte, Grafana garderait les anciens.
+		values["grafana"].(map[string]any)["podAnnotations"] = map[string]any{
+			signInAnnotation: fmt.Sprintf("%x", sha256.Sum256([]byte(creds["client-id"]+"\n"+creds["client-secret"]))),
+		}
+		return values
+	})
 	return nil
 }
 

@@ -56,6 +56,10 @@ func (in *Installer) ensureServiceRoles(ctx context.Context, req Request, roles 
 		if err != nil {
 			return err
 		}
+		// Un superadmin qui a retiré son accès ne doit pas le retrouver à chaque passage d'entretien.
+		if in.upkeep {
+			return addMissingRoles(call, projectID, roles)
+		}
 		return grantServiceRoles(call, projectID, roles)
 	})
 	if err != nil {

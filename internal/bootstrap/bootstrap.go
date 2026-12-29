@@ -72,6 +72,16 @@ type Cluster interface {
 	GetSecret(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
 	// CreateSecret crée un Secret ; il n'en remplace jamais un existant.
 	CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error
+	// DeleteSecret supprime un Secret ; absent, ce n'est pas une erreur.
+	DeleteSecret(ctx context.Context, namespace, name string) error
+	// DeleteNamespace demande la suppression du namespace et de tout son contenu ; gone est vrai une fois qu'il a disparu.
+	DeleteNamespace(ctx context.Context, name string) (gone bool, err error)
+	// HibernateDatabase arrête une base CloudNativePG (volumes gardés) ou la relance ; absente ou déjà réglée, sans effet.
+	HibernateDatabase(ctx context.Context, namespace, name string, on bool) error
+	// ApplicationSource lit la source d'une Application ; found est faux si elle est absente ou en suppression.
+	ApplicationSource(ctx context.Context, name string) (source map[string]any, found bool, err error)
+	// ApplicationsIn nomme les Applications qui déploient dans le namespace, celles en suppression comprises.
+	ApplicationsIn(ctx context.Context, namespace string) ([]string, error)
 	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
 	DeleteApplication(ctx context.Context, name string) error
 	// ApplicationAsleep indique si l'Application est en veille ; found est faux si elle est absente ou en suppression.
@@ -109,7 +119,19 @@ type Installer struct {
 	// sources publiques. Recopié dans chaque demande, jamais lu dans une instruction.
 	registry string
 
+	// upkeep : passage de KeepServices, qui remet des réglages en place sans rien installer de neuf.
+	upkeep bool
+	// work : une seule opération à la fois sur les services (installation, retrait, veille, entretien).
+	work sync.Mutex
+	// wake réveille KeepServices après une demande d'effacement.
+	wake chan struct{}
+
 	mu sync.Mutex
+	// cancelUpkeep interrompt le passage d'entretien en cours : une demande de l'administrateur passe avant.
+	cancelUpkeep context.CancelFunc
+	// notices : services que l'entretien ne peut pas remettre en état, et pourquoi. erasing : effacements en cours.
+	notices map[string]string
+	erasing []string
 	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
 	zitadelService string
 
@@ -126,7 +148,7 @@ type Installer struct {
 
 // NewInstaller retourne un Installer qui agit sur cluster.
 func NewInstaller(cluster Cluster) *Installer {
-	in := &Installer{cluster: cluster, sleep: time.Sleep, now: time.Now}
+	in := &Installer{cluster: cluster, sleep: time.Sleep, now: time.Now, wake: make(chan struct{}, 1)}
 	in.zitadel = newZitadelHTTPVia(func(context.Context) (string, error) {
 		in.mu.Lock()
 		defer in.mu.Unlock()
@@ -161,6 +183,16 @@ func (in *Installer) Registry() string { return in.registry }
 
 // Start lance l'installation en arrière-plan ; ErrBusy si une installation est en cours.
 func (in *Installer) Start(ctx context.Context, req Request) error {
+	// Un service dont les données s'effacent ne peut pas être réinstallé avant la fin : il serait effacé avec elles.
+	pending, err := in.pendingErasures(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range req.Modules {
+		if contains(pending, m.Name) {
+			return ErrBusy
+		}
+	}
 	in.mu.Lock()
 	if in.phase == PhaseInstalling || in.phase == PhaseApplying {
 		in.mu.Unlock()
@@ -176,8 +208,10 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runTimeout)
 	go func() {
 		defer cancel()
+		release := in.exclusive()
 		err := in.Run(runCtx, req)
 		in.finish(err)
+		release()
 		if err == nil {
 			in.retryWarned(context.WithoutCancel(ctx), req, run)
 		}
@@ -215,7 +249,9 @@ func (in *Installer) retryWarned(ctx context.Context, req Request, run int) {
 		}
 		in.phase = PhaseApplying
 		in.mu.Unlock()
+		release := in.exclusive()
 		in.finish(in.reinstallWarned(ctx, req))
+		release()
 		if phase, _, _ := in.State(); phase != PhaseDone {
 			return
 		}
@@ -242,18 +278,6 @@ func (in *Installer) reinstallWarned(ctx context.Context, req Request) error {
 		in.openArgoCD(ctx, req)
 	}
 	return nil
-}
-
-// Remove supprime l'Application du module ; le finalizer d'Argo CD retire ensuite ses ressources.
-// Refusé (ErrBusy) pendant une installation, qui pourrait la recréer.
-func (in *Installer) Remove(ctx context.Context, m Module) error {
-	in.mu.Lock()
-	busy := in.phase == PhaseInstalling || in.phase == PhaseApplying
-	in.mu.Unlock()
-	if busy {
-		return ErrBusy
-	}
-	return in.cluster.DeleteApplication(ctx, ApplicationName(m))
 }
 
 // ApplicationName : nom de l'Application Argo CD d'un module.
@@ -291,6 +315,9 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	in.setZitadelService(req.ZitadelService)
 	in.setPhase(PhaseApplying)
 	in.overrides = map[string]func(Request) map[string]any{}
+	if err := in.saveServices(ctx, req); err != nil {
+		return err
+	}
 	for _, m := range req.Modules {
 		if err := in.installModule(ctx, m, req); err != nil {
 			return err
@@ -435,6 +462,37 @@ func (in *Installer) addExternal(name string) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.external = append(in.external, name)
+}
+
+// findExternal relit les modules installés hors devzone. Pourquoi : l'agent les oublie en redémarrant, et la console
+// annonçait alors Traefik comme à installer, avec sa mémoire, sur un cluster qui l'a déjà.
+func (in *Installer) findExternal(ctx context.Context) error {
+	in.mu.Lock()
+	run := in.runs
+	in.mu.Unlock()
+	adopted, err := in.resolveAdoption(ctx, Request{})
+	if err != nil {
+		return err
+	}
+	var found []string
+	for _, m := range catalog {
+		external := adopted.ssoAdopted()
+		if m.Name != "sso" {
+			if external, err = in.cluster.HelmReleasePresent(ctx, m.Namespace); err != nil {
+				return fmt.Errorf("detect %s: %w", m.Name, err)
+			}
+		}
+		if external {
+			found = append(found, m.Name)
+		}
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	// Une installation commencée entre-temps tient sa propre liste.
+	if in.runs == run && in.phase != PhaseInstalling && in.phase != PhaseApplying {
+		in.external = found
+	}
+	return nil
 }
 
 // External renvoie les modules demandés mais déjà installés hors devzone, laissés tels quels.
