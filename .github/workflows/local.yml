@@ -101,8 +101,9 @@ jobs:
           set -x
           go build -o devzonectl ./cmd/devzonectl
           cp /etc/hosts hosts.before
-          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca.key -out ca.crt -subj "/CN=devzone-ca" \
-            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+          # Own configuration: some openssl versions add the same extensions by default, and the certificate is then invalid.
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.conf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -config ca.conf -keyout ca.key -out ca.crt -subj "/CN=devzone-ca"
           openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj "/CN=devzone.internal"
           printf 'subjectAltName=DNS:devzone.internal\nextendedKeyUsage=serverAuth\n' > ext
           openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out srv.crt
