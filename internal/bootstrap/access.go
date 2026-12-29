@@ -16,6 +16,9 @@ const (
 	accessConfigMap = "devzone-access"
 	// accessInterval : délai au bout duquel un rôle donné ou retiré dans la console atteint les services.
 	accessInterval = time.Minute
+	// accessRetry : délai après un échec, pour les accessQuickRetries premiers.
+	accessRetry        = 10 * time.Second
+	accessQuickRetries = 30
 	// gitlabProject : projet Zitadel de GitLab, distinct de celui de la plateforme.
 	gitlabProject = "gitlab"
 )
@@ -30,16 +33,15 @@ func (in *Installer) saveAccess(ctx context.Context, req Request) error {
 }
 
 // KeepAccess applique aux services, toutes les accessInterval, les rôles donnés dans la console ; rend la main avec ctx.
-// Une panne ne change rien : les accès en place restent, le passage suivant réessaie. allowed : opt-in du propriétaire.
+// Une panne ne change rien : les accès en place restent, le passage suivant réessaie, plus tôt au début : un service qui
+// vient de démarrer s'ouvre alors sans attendre une minute. allowed : opt-in du propriétaire.
 func (in *Installer) KeepAccess(ctx context.Context, allowed func(context.Context) bool, logger *slog.Logger) {
-	ticker := time.NewTicker(accessInterval)
-	defer ticker.Stop()
-	last := ""
+	last, failures := "", 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(accessDelay(failures)):
 		}
 		if !allowed(ctx) {
 			continue
@@ -55,7 +57,18 @@ func (in *Installer) KeepAccess(ctx context.Context, allowed func(context.Contex
 			logger.Info("service access synchronised again")
 		}
 		last = msg
+		if failures++; msg == "" {
+			failures = 0
+		}
 	}
+}
+
+// accessDelay : attente avant le passage suivant, après ce nombre d'échecs de suite.
+func accessDelay(failures int) time.Duration {
+	if failures > 0 && failures <= accessQuickRetries {
+		return min(accessRetry, accessInterval)
+	}
+	return accessInterval
 }
 
 // SyncAccess garde arrêtés les services en veille, protège Nexus, puis applique une fois les rôles de la plateforme aux services installés.
