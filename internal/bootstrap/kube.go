@@ -251,6 +251,18 @@ func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, 
 	return len(list.Items) > 0, nil
 }
 
+// ApplicationAsleep lit la trace de veille d'une Application ; absente ou en suppression, found est faux.
+func (k *Kube) ApplicationAsleep(ctx context.Context, name string) (asleep, found bool, err error) {
+	app, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return isAsleep(app), app.GetDeletionTimestamp() == nil, nil
+}
+
 // DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
 func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	policy := metav1.DeletePropagationForeground
@@ -284,6 +296,9 @@ type ModuleStatus struct {
 	Message string `json:"message,omitempty"`
 	// URL : adresse publique du module (première adresse https qu'Argo CD tire de ses Ingress) ; vide sans Ingress.
 	URL string `json:"url,omitempty"`
+	// Asleep : module en veille, arrêté à la demande d'un administrateur. CanSleep : il peut l'être.
+	Asleep   bool `json:"asleep,omitempty"`
+	CanSleep bool `json:"canSleep,omitempty"`
 }
 
 // moduleURL : première adresse https de status.summary.externalURLs, au plus maxModuleURL caractères.
@@ -394,7 +409,8 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		name := app.GetLabels()[ModuleLabel]
 		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
-			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object)})
+			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object),
+			Asleep: isAsleep(&app), CanSleep: standbyReplicas[name] != nil})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -415,6 +431,14 @@ func (r *Reporter) Remove(ctx context.Context, m Module) error {
 		return ErrBusy
 	}
 	return r.installer.Remove(ctx, m)
+}
+
+// Standby met un module en veille ou le réveille ; sans Installer, rien ne peut l'être.
+func (r *Reporter) Standby(ctx context.Context, m Module, asleep bool) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Standby(ctx, m, asleep)
 }
 
 // Start lance l'installation du socle ; sans Installer, rien ne peut être installé.

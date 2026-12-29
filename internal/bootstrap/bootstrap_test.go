@@ -33,6 +33,8 @@ type recorder struct {
 	configMaps         map[string]map[string]string
 	configMapErr       error
 	ingress            map[string]string
+	// asleep: installed Applications, true for the sleeping ones.
+	asleep map[string]bool
 	// noCertificates: cert-manager never issues what is requested.
 	noCertificates bool
 }
@@ -92,6 +94,13 @@ func (r *recorder) DeleteMiddleware(_ context.Context, namespace, name string) e
 	defer r.mu.Unlock()
 	r.deletedMiddlewares = append(r.deletedMiddlewares, namespace+"/"+name)
 	return nil
+}
+
+func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	asleep, found := r.asleep[name]
+	return asleep, found, nil
 }
 
 func (r *recorder) DeleteApplication(_ context.Context, name string) error {

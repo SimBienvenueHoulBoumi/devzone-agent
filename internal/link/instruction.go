@@ -65,6 +65,8 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		return l.answer(ctx, conn, writeMu, ins, l.bootstrapAnswer(ctx, ins))
 	case instruction.ActionRemoveModule:
 		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
+	case instruction.ActionStandby:
+		return l.answer(ctx, conn, writeMu, ins, l.standbyAnswer(ctx, ins))
 	case instruction.ActionUpgrade:
 		return l.answer(ctx, conn, writeMu, ins, l.upgradeAnswer(ctx, ins))
 	case instruction.ActionRepair:
@@ -152,6 +154,33 @@ func (l *Link) removeAnswer(ctx context.Context, ins instruction.Instruction) bo
 		} else {
 			resp.Accepted = true
 		}
+	}
+	return resp
+}
+
+// standbyAnswer met un module en veille ou le réveille ; son état suit dans les messages de vie.
+// Refus : not_allowed (sans opt-in), invalid_modules (hors liste), not_installed, busy (installation en cours), failed.
+func (l *Link) standbyAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeStandby, Nonce: ins.Nonce}
+	if l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
+		resp.Error = "not_allowed"
+		return resp
+	}
+	module, asleep, err := bootstrap.ParseStandby(ins.Params)
+	if err != nil {
+		resp.Error = "invalid_modules"
+		return resp
+	}
+	switch err := l.cfg.Base.Standby(ctx, module, asleep); {
+	case err == nil:
+		resp.Accepted = true
+	case errors.Is(err, bootstrap.ErrBusy):
+		resp.Error = "busy"
+	case errors.Is(err, bootstrap.ErrNotInstalled):
+		resp.Error = "not_installed"
+	default:
+		l.cfg.Logger.Warn("standby failed", "module", module.Name, "asleep", asleep, "err", err)
+		resp.Error = "failed"
 	}
 	return resp
 }

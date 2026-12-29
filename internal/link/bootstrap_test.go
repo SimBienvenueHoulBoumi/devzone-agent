@@ -16,6 +16,18 @@ type fakeBase struct {
 	busy    bool
 	started [][]string
 	removed []string
+	// standby: modules put to sleep (true) or woken up (false).
+	standby map[string]bool
+	// standbyErr: failure of the next standby.
+	standbyErr error
+}
+
+func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) error {
+	if f.standbyErr != nil {
+		return f.standbyErr
+	}
+	f.standby = map[string]bool{m.Name: asleep}
+	return nil
 }
 
 func (f *fakeBase) Remove(_ context.Context, m bootstrap.Module) error {
@@ -112,6 +124,42 @@ func TestRemoveAnswer(t *testing.T) {
 			}
 			if tt.accepted != (len(tt.base.removed) == 1) {
 				t.Errorf("removed = %v", tt.base.removed)
+			}
+		})
+	}
+}
+
+func TestStandbyAnswer(t *testing.T) {
+	const sleep = "module=gitlab;state=asleep"
+	tests := []struct {
+		name     string
+		base     *fakeBase
+		params   string
+		accepted bool
+		err      string
+	}{
+		{"sleep", &fakeBase{allowed: true}, sleep, true, ""},
+		{"wake up", &fakeBase{allowed: true}, "module=gitlab;state=awake", true, ""},
+		{"refused without the opt-in", &fakeBase{}, sleep, false, "not_allowed"},
+		{"refused for a module the platform needs", &fakeBase{allowed: true}, "module=zitadel;state=asleep", false, "invalid_modules"},
+		{"refused with an unknown state", &fakeBase{allowed: true}, "module=gitlab;state=off", false, "invalid_modules"},
+		{"refused while installing", &fakeBase{allowed: true, standbyErr: bootstrap.ErrBusy}, sleep, false, "busy"},
+		{"refused when absent", &fakeBase{allowed: true, standbyErr: bootstrap.ErrNotInstalled}, sleep, false, "not_installed"},
+		{"cluster failure", &fakeBase{allowed: true, standbyErr: errors.New("boom")}, sleep, false, "failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			l, err := New(Config{PlatformURL: "https://platform.example", Base: tt.base, Logger: newLogger(&logs)})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			resp := l.standbyAnswer(context.Background(), instruction.Instruction{Nonce: "n1", Params: tt.params})
+			if resp.Accepted != tt.accepted || resp.Error != tt.err || resp.Nonce != "n1" || resp.Type != instruction.TypeStandby {
+				t.Errorf("answer = %+v", resp)
+			}
+			if asleep, asked := tt.base.standby["gitlab"]; asked != tt.accepted || asleep != (tt.accepted && tt.params == sleep) {
+				t.Errorf("standby = %v", tt.base.standby)
 			}
 		})
 	}

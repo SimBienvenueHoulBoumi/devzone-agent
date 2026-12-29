@@ -72,6 +72,11 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   L'agent supprime l'Application `devzone-harbor` ; le finalizer d'Argo CD retire
   ensuite les ressources du module. Mêmes refus que `bootstrap` ; une Application
   déjà absente est acceptée.
+- **Instruction `standby`** : `module=gitlab;state=asleep` arrête GitLab ou Nexus et libère sa mémoire, `state=awake`
+  le relance. Rien n'est supprimé. L'arrêt est inscrit dans son Application Argo CD (0 réplique, annotation
+  `devzone.dev/asleep`) : ni Argo CD ni une autre installation ne le relancent. La base de GitLab reste allumée.
+  Refus : `not_allowed`, `invalid_modules`, `not_installed`, `busy`, `failed`. Les messages de vie portent `asleep` et
+  `canSleep` pour chaque module.
 - **Instruction `repair`** : une réparation d'une liste fermée, qui ne supprime rien :
   `kind=restart;namespace=gitlab;workload=StatefulSet/devzone-gitlab` (redémarrage progressif) ou
   `kind=resync;module=gitlab` (retour à la configuration par Argo CD, sans suppression). Cibles : les charges des

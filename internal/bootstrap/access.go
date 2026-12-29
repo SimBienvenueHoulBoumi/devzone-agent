@@ -90,7 +90,9 @@ func (in *Installer) syncRoles(ctx context.Context) error {
 	}
 	if _, linked, err := in.cluster.GetConfigMap(ctx, nexusNamespace, nexusLinked); err != nil {
 		errs = append(errs, err)
-	} else if linked {
+	} else if asleep, err := in.asleep(ctx, "nexus"); err != nil {
+		errs = append(errs, err)
+	} else if linked && !asleep {
 		if err := in.syncNexusFrom(ctx, call); err != nil {
 			errs = append(errs, fmt.Errorf("nexus: %w", err))
 		}
