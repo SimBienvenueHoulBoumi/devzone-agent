@@ -293,6 +293,40 @@ func TestSSOPrepareLeavesAnAdoptedZitadelAdminAlone(t *testing.T) {
 			t.Errorf("grants read for a missing admin: %v", c)
 		}
 	}
+	if in.Warnings()["sso"] == "" {
+		t.Error("missing administrator not reported")
+	}
+}
+
+// Pourquoi : Zitadel range le premier compte sous son identifiant complet ; cherché sous « admin », il restait sans
+// aucun droit sur une plateforme neuve. Un compte admin@ailleurs ne doit pas être pris pour lui.
+func TestTheFirstAdministratorIsFoundByItsFullLoginName(t *testing.T) {
+	in := NewInstaller(ssoRecorder())
+	simulateClock(in)
+	z := &fullNameZitadel{ssoZitadel: ssoZitadel{project: true}}
+	in.zitadel = z.api
+	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(z.called("POST /management/v1/users/u1/grants")) != 1 || in.Warnings()["sso"] != "" {
+		t.Errorf("administrator without access: calls = %v, warnings = %v", z.calls, in.Warnings())
+	}
+	for _, c := range z.called("POST /management/v1/users/_search") {
+		if strings.Contains(c, "STARTS_WITH") || strings.Contains(c, "CONTAINS") {
+			t.Errorf("administrator searched loosely: %s", c)
+		}
+	}
+}
+
+// fullNameZitadel : ne connaît le compte que par son identifiant complet.
+type fullNameZitadel struct{ ssoZitadel }
+
+func (z *fullNameZitadel) api(ctx context.Context, host, token, method, path string, in, out any) (int, error) {
+	if body, _ := json.Marshal(in); path == "/management/v1/users/_search" && !strings.Contains(string(body), `"admin@devzone.`+host+`"`) {
+		z.calls = append(z.calls, method+" "+path+" "+string(body))
+		return 200, nil
+	}
+	return z.ssoZitadel.api(ctx, host, token, method, path, in, out)
 }
 
 // noAdminZitadel : Zitadel installed outside devzone, without an account named admin.
