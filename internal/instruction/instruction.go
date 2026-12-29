@@ -33,6 +33,10 @@ const (
 	ActionRepair = "repair"
 	// TypeRepair is the repair response type.
 	TypeRepair = "repair"
+	// ActionStandby asks to put one module to sleep or to wake it up (#253); its params name it and the state.
+	ActionStandby = "standby"
+	// TypeStandby is the standby response type.
+	TypeStandby = "standby"
 	// MaxParams bounds the signed parameters of an instruction.
 	MaxParams = 1024
 	// MaxTTL bounds an instruction's validity: a signed instruction must not stay usable indefinitely.
@@ -126,7 +130,7 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair:
+	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair, ActionStandby:
 	default:
 		return ErrUnsupportedAction
 	}

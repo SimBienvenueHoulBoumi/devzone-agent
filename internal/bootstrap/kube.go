@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,12 +15,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/util/retry"
 )
 
 const (
@@ -29,14 +32,15 @@ const (
 )
 
 var (
-	crdResource        = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	appResource        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
-	deploymentResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	secretResource     = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
-	ingressResource    = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
-	configMapResource  = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
-	serviceResource    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
-	middlewareResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
+	crdResource         = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource         = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	deploymentResource  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	statefulSetResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	secretResource      = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	ingressResource     = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
+	configMapResource   = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	serviceResource     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	middlewareResource  = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -251,6 +255,55 @@ func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, 
 	return len(list.Items) > 0, nil
 }
 
+// ApplicationAsleep lit la trace de veille d'une Application ; absente ou en suppression, found est faux.
+func (k *Kube) ApplicationAsleep(ctx context.Context, name string) (asleep, found bool, err error) {
+	app, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return isAsleep(app), app.GetDeletionTimestamp() == nil, nil
+}
+
+// EnsureSyncOption ajoute une option de synchronisation à l'Application si elle manque.
+func (k *Kube) EnsureSyncOption(ctx context.Context, name, option string) error {
+	client := k.dyn.Resource(appResource).Namespace(ArgoNamespace)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		app, err := client.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		options, _, err := unstructured.NestedStringSlice(app.Object, "spec", "syncPolicy", "syncOptions")
+		if err != nil || slices.Contains(options, option) {
+			return err
+		}
+		if err := unstructured.SetNestedStringSlice(app.Object, append(options, option), "spec", "syncPolicy", "syncOptions"); err != nil {
+			return err
+		}
+		_, err = client.Update(ctx, app, metav1.UpdateOptions{FieldManager: FieldManager})
+		return err
+	})
+}
+
+// ScaleStatefulSet règle le nombre de répliques ; sans effet si la charge est absente ou déjà réglée.
+func (k *Kube) ScaleStatefulSet(ctx context.Context, namespace, name string, replicas int64) error {
+	client := k.dyn.Resource(statefulSetResource).Namespace(namespace)
+	sts, err := client.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if n, found, _ := unstructured.NestedInt64(sts.Object, "spec", "replicas"); found && n == replicas {
+		return nil
+	}
+	_, err = client.Patch(ctx, name, types.MergePatchType, fmt.Appendf(nil, `{"spec":{"replicas":%d}}`, replicas), metav1.PatchOptions{FieldManager: StandbyFieldManager})
+	return err
+}
+
 // DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
 func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	policy := metav1.DeletePropagationForeground
@@ -284,6 +337,9 @@ type ModuleStatus struct {
 	Message string `json:"message,omitempty"`
 	// URL : adresse publique du module (première adresse https qu'Argo CD tire de ses Ingress) ; vide sans Ingress.
 	URL string `json:"url,omitempty"`
+	// Asleep : module en veille, arrêté à la demande d'un administrateur. CanSleep : il peut l'être.
+	Asleep   bool `json:"asleep,omitempty"`
+	CanSleep bool `json:"canSleep,omitempty"`
 }
 
 // moduleURL : première adresse https de status.summary.externalURLs, au plus maxModuleURL caractères.
@@ -394,7 +450,8 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		name := app.GetLabels()[ModuleLabel]
 		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
-			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object)})
+			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object),
+			Asleep: isAsleep(&app), CanSleep: standbyWorkloads[name][1] != ""})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -415,6 +472,14 @@ func (r *Reporter) Remove(ctx context.Context, m Module) error {
 		return ErrBusy
 	}
 	return r.installer.Remove(ctx, m)
+}
+
+// Standby met un module en veille ou le réveille ; sans Installer, rien ne peut l'être.
+func (r *Reporter) Standby(ctx context.Context, m Module, asleep bool) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Standby(ctx, m, asleep)
 }
 
 // Start lance l'installation du socle ; sans Installer, rien ne peut être installé.

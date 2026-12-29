@@ -74,6 +74,12 @@ type Cluster interface {
 	CreateSecret(ctx context.Context, obj *unstructured.Unstructured) error
 	// DeleteApplication supprime l'Application Argo CD nommée ; absente, ce n'est pas une erreur.
 	DeleteApplication(ctx context.Context, name string) error
+	// ApplicationAsleep indique si l'Application est en veille ; found est faux si elle est absente ou en suppression.
+	ApplicationAsleep(ctx context.Context, name string) (asleep, found bool, err error)
+	// EnsureSyncOption ajoute une option de synchronisation à l'Application si elle manque.
+	EnsureSyncOption(ctx context.Context, name, option string) error
+	// ScaleStatefulSet règle le nombre de répliques ; sans effet si la charge est absente ou déjà réglée.
+	ScaleStatefulSet(ctx context.Context, namespace, name string, replicas int64) error
 	// DeleteMiddleware supprime un Middleware Traefik ; absent, ce n'est pas une erreur.
 	DeleteMiddleware(ctx context.Context, namespace, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
@@ -525,7 +531,7 @@ func Application(m Module, req Request) *unstructured.Unstructured {
 			},
 			"syncPolicy": map[string]any{
 				"automated":   map[string]any{"prune": true, "selfHeal": true},
-				"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"},
+				"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true", respectIgnored},
 				"retry": map[string]any{
 					"limit":   int64(10),
 					"backoff": map[string]any{"duration": "30s", "factor": int64(2), "maxDuration": "5m"},
