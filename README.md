@@ -117,6 +117,10 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   la CA de son propre certificat).
   Une dépendance absente de la demande, un domaine invalide ou une clé inconnue
   donnent `invalid_modules`. Les modules s'installent dans l'ordre du catalogue.
+- **Supervision (facultative)** : `monitoring` installe Prometheus, Alertmanager et Grafana. Alertmanager n'a ni adresse
+  publique ni destinataire : la console lit ses alertes en cours. Avec une connexion de plateforme (sso, ou celle
+  adoptée) et un émetteur, Grafana s'ouvre sans autre mot de passe pour les porteurs du rôle `grafana-user`, donné dans
+  la console ; un `superadmin` l'administre, les autres lisent.
 - **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
   Zitadel, comptes d'administration, tirés par `crypto/rand` et écrits dans des
   Secrets créés seulement s'ils manquent (jamais réécrits). Ils ne quittent pas le
