@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,34 @@ func TestTraefikAddressOfAnAdoptedInstall(t *testing.T) {
 		in.sleep = func(time.Duration) { t.Fatalf("%s: waited", name) }
 		if ip, err := in.traefikIP(context.Background()); err != nil || ip != "10.0.0.1" {
 			t.Errorf("%s: %q %v", name, ip, err)
+		}
+	}
+}
+
+// Why: on a local machine nothing gives Traefik a public address; a service added later from the console must not
+// put Traefik back behind a load balancer, which would never become healthy.
+func TestInternalIngressIsKeptForLaterRequests(t *testing.T) {
+	rec := &recorder{}
+	in := NewInstaller(rec)
+	simulateClock(in)
+	owner, _ := ParseRequest("modules=traefik;domain=example.org")
+	owner.SSONamespace, owner.InternalIngress = "sso", true
+	if _, err := in.resolveAdoption(context.Background(), owner); err != nil {
+		t.Fatal(err)
+	}
+	rec.configMaps = map[string]map[string]string{adoptionKey: {adoptionSSO: "sso", adoptionIngress: "true"}}
+	signed, _ := ParseRequest("modules=traefik;domain=example.org")
+	for name, want := range map[string]bool{"signed request on a local platform": true, "elsewhere": false} {
+		if !want {
+			rec.configMaps = nil
+		}
+		got, err := in.resolveAdoption(context.Background(), signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := fmt.Sprint(Application(got.Modules[0], got).Object)
+		if strings.Contains(app, "ClusterIP") != want {
+			t.Errorf("%s: ClusterIP = %v, want %v", name, !want, want)
 		}
 	}
 }

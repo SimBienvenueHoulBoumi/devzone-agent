@@ -42,8 +42,17 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # devzonectl up installs the console pinned here: an old pin would give new users an old console.
+      - name: Check that the console pins are the latest releases
+        run: |
+          for component in sentinel sentinel-web; do
+            pinned="$(sed -n "/^console:/,/^[a-z]/s/^  $component: \"\(.*\)\"/\1/p" internal/bootstrap/versions.yaml)"
+            latest="$(gh release view -R "$GITHUB_REPOSITORY_OWNER/devzone-$component" --json tagName -q .tagName)"
+            [ "$pinned" = "$latest" ] || { echo "::error::devzone-$component: $pinned pinned, $latest released"; exit 1; }
+          done
+
       - name: Test
-        run: go test ./cmd/devzonectl/... ./internal/install/... ./deploy/...
+        run: go test ./cmd/devzonectl/... ./internal/install/... ./internal/local/... ./deploy/...
 
       - name: Build the archives
         run: scripts/build-devzonectl.sh "$TAG" dist

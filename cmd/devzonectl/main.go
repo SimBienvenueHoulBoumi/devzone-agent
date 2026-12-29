@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -31,6 +32,14 @@ import (
 var version = "dev"
 
 const usage = `usage:
+  devzonectl up [--modules <gitlab,nexus,monitoring>] [--memory <GB>] [--yes]
+                                                    install devzone on this machine, or start it again
+                [--domain <domain>] [--name <name>] [--no-machine-access]
+  devzonectl stop                                   stop it, nothing is deleted
+  devzonectl password                               password of the first account
+  devzonectl delete                                 delete it with all its data
+
+on an existing Kubernetes cluster:
   devzonectl agent install --platform <url> --token <token|-> [--context <ctx>] [--kubeconfig <file>]
                            | --from-console [--console-namespace <ns>]   on the cluster of the console: no token to copy
                            [--version <vX.Y.Z>] [--ca-file <pem> | --ca-sha256 <fingerprint>] [--allow-bootstrap] [--wait <duration>]
@@ -69,6 +78,8 @@ config repository options (Argo CD follows this repository; needs the bootstrap 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Avertissements de l'API destinés aux auteurs de manifestes, sans utilité pour qui installe.
+	rest.SetDefaultWarningHandler(rest.NoWarnings{})
 	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, newCluster); err != nil {
 		fmt.Fprintln(os.Stderr, "devzonectl:", err)
 		stop()
@@ -189,6 +200,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, out io.Writer, ope
 	if len(args) == 1 && args[0] == "version" {
 		_, err := fmt.Fprintln(out, version)
 		return err
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "up", "stop", "delete", "password":
+			return runLocal(ctx, args[0], args[1:], stdin, out, open)
+		case "machine":
+			return runMachine(ctx, args[1:], out)
+		}
 	}
 	if len(args) >= 2 && args[0] == "bundle" && args[1] == "create" {
 		return runBundleCreate(ctx, args[2:], out)
@@ -543,12 +562,24 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err := opts.Validate(); err != nil {
 		return err
 	}
+	if err := installConsole(ctx, *kubeconfig, *kubeCtx, *registry, opts, *wait, out); err != nil {
+		return err
+	}
+	// Une installation adoptée garde ses comptes et son autorité : rien à indiquer.
+	if opts.SSONamespace == "sso" {
+		fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
+	}
+	return nil
+}
+
+// installConsole installe le socle puis la console sur le cluster choisi ; commun à console install et up.
+func installConsole(ctx context.Context, kubeconfig, kubeCtx, registry string, opts console.Options, wait time.Duration, out io.Writer) error {
 	req, err := opts.Request()
 	if err != nil {
 		return err
 	}
-	req.Registry = *registry
-	target, err := openConsole(*kubeconfig, *kubeCtx, opts.ZitadelService, *registry)
+	req.Registry = registry
+	target, err := openConsole(kubeconfig, kubeCtx, opts.ZitadelService, registry)
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
@@ -558,7 +589,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err != nil {
 		return fmt.Errorf("base modules: %w", err)
 	}
-	if err := console.WaitModules(ctx, target, opts.Modules(), external, *wait); err != nil {
+	if err := console.WaitModules(ctx, target, opts.Modules(), external, wait); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "✔ base modules healthy")
@@ -574,14 +605,10 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	if err := target.EnsureMembers(ctx, opts.Domain, opts.Namespace); err != nil {
 		return fmt.Errorf("members account: %w", err)
 	}
-	if err := console.Install(ctx, target, opts, *wait); err != nil {
+	if err := console.Install(ctx, target, opts, wait); err != nil {
 		return fmt.Errorf("console: %w", err)
 	}
 	fmt.Fprintf(out, "✔ console running in namespace %s (%s, %s)\n", opts.Namespace, opts.SentinelImage, opts.WebImage)
-	// Une installation adoptée garde ses comptes et son autorité : rien à indiquer.
-	if opts.SSONamespace == "sso" {
-		fmt.Fprintf(out, consoleSignIn, opts.Domain, opts.Domain)
-	}
 	return nil
 }
 

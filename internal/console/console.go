@@ -82,6 +82,8 @@ type Options struct {
 	SSONamespace string
 	// ZitadelService : Service de Zitadel dans le namespace zitadel (page Membres, préparation des comptes).
 	ZitadelService string
+	// InternalIngress : Traefik sans répartiteur de charge (machine locale).
+	InternalIngress bool
 	// Extra : modules du catalogue installés en plus du socle (gitlab, nexus…).
 	Extra []string
 	// LocalCluster et LocalEnvironment : nom et environnement sous lesquels la console enregistre son propre
@@ -135,6 +137,7 @@ func (o Options) Request() (bootstrap.Request, error) {
 		req.Issuer, req.ClusterIssuer = "", o.Issuer
 	}
 	req.SSONamespace, req.ZitadelService = o.SSONamespace, o.ZitadelService
+	req.InternalIngress = o.InternalIngress
 	return req, nil
 }
 
