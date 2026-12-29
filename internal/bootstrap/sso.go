@@ -139,7 +139,7 @@ func ssoPrepare(ctx context.Context, in *Installer, req Request) error {
 			return err
 		}
 		if _, err := in.ensureSecret(ctx, secretSpec{ssoNamespace, ssoSecret, "Opaque", func() (map[string]string, error) {
-			id, secret, err := ssoOIDCApp(call, projectID, req)
+			id, secret, err := oidcApp(call, projectID, ssoApp, "https://"+req.Host("auth")+"/oauth2/callback", "https://"+req.Domain)
 			if err != nil {
 				return nil, err
 			}
@@ -339,8 +339,8 @@ func ssoGroupsAction(call zitadelCaller) error {
 	return nil
 }
 
-// ssoOIDCApp trouve ou crée l'application oauth2-proxy ; déjà là (Secret perdu), elle reçoit un nouveau secret.
-func ssoOIDCApp(call zitadelCaller, projectID string, req Request) (clientID, clientSecret string, err error) {
+// oidcApp trouve ou crée une application OIDC du projet, rôles dans le jeton ; déjà là (Secret perdu), elle reçoit un nouveau secret.
+func oidcApp(call zitadelCaller, projectID, name, redirect, logout string) (clientID, clientSecret string, err error) {
 	apps := "/management/v1/projects/" + projectID + "/apps"
 	var found struct {
 		Result []struct {
@@ -350,7 +350,7 @@ func ssoOIDCApp(call zitadelCaller, projectID string, req Request) (clientID, cl
 			} `json:"oidcConfig"`
 		} `json:"result"`
 	}
-	if err := call(http.MethodPost, apps+"/_search", byName("nameQuery", ssoApp), &found); err != nil {
+	if err := call(http.MethodPost, apps+"/_search", byName("nameQuery", name), &found); err != nil {
 		return "", "", err
 	}
 	var app struct {
@@ -362,9 +362,9 @@ func ssoOIDCApp(call zitadelCaller, projectID string, req Request) (clientID, cl
 		err = call(http.MethodPost, apps+"/"+found.Result[0].ID+"/oidc_config/_generate_client_secret", map[string]any{}, &app)
 	} else {
 		err = call(http.MethodPost, apps+"/oidc", map[string]any{
-			"name":                     ssoApp,
-			"redirectUris":             []string{"https://" + req.Host("auth") + "/oauth2/callback"},
-			"postLogoutRedirectUris":   []string{"https://" + req.Domain},
+			"name":                     name,
+			"redirectUris":             []string{redirect},
+			"postLogoutRedirectUris":   []string{logout},
 			"responseTypes":            []string{"OIDC_RESPONSE_TYPE_CODE"},
 			"grantTypes":               []string{"OIDC_GRANT_TYPE_AUTHORIZATION_CODE", "OIDC_GRANT_TYPE_REFRESH_TOKEN"},
 			"appType":                  "OIDC_APP_TYPE_WEB",

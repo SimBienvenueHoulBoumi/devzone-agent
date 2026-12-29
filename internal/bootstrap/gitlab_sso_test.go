@@ -91,6 +91,13 @@ func (z *roleZitadel) api(ctx context.Context, host, token, method, path string,
 	return z.fakeZitadel.api(ctx, host, token, method, path, body, out)
 }
 
+// simulateClock : les attentes avancent une horloge simulée, sans durer.
+func simulateClock(in *Installer) {
+	clock := time.Unix(0, 0)
+	in.now = func() time.Time { return clock }
+	in.sleep = func(d time.Duration) { clock = clock.Add(d) }
+}
+
 // adoptedGitlab : cluster installé par infra-ansible, puis GitLab demandé par une instruction signée.
 func adoptedGitlab(t *testing.T) (*recorder, *roleZitadel, *Installer, Request) {
 	t.Helper()
@@ -106,9 +113,7 @@ func adoptedGitlab(t *testing.T) (*recorder, *roleZitadel, *Installer, Request) 
 	}}
 	in := NewInstaller(rec)
 	in.zitadel = z.api
-	clock := time.Unix(0, 0)
-	in.now = func() time.Time { return clock }
-	in.sleep = func(d time.Duration) { clock = clock.Add(d) }
+	simulateClock(in)
 	req, err := ParseRequest("modules=traefik,cloudnative-pg,gitlab;domain=example.org")
 	if err != nil {
 		t.Fatal(err)

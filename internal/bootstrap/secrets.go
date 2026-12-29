@@ -47,6 +47,11 @@ type secretSpec struct {
 // ensureSecret crée le Secret s'il est absent et renvoie son contenu effectif (existant ou généré).
 // Pourquoi ne jamais réécrire : un mot de passe déjà utilisé par une base ou un compte doit rester le même.
 func (in *Installer) ensureSecret(ctx context.Context, spec secretSpec) (map[string]string, error) {
+	return in.ensureLabeledSecret(ctx, spec, nil)
+}
+
+// ensureLabeledSecret : ensureSecret avec des étiquettes ajoutées à celle de devzone, à la création.
+func (in *Installer) ensureLabeledSecret(ctx context.Context, spec secretSpec, extra map[string]string) (map[string]string, error) {
 	existing, found, err := in.cluster.GetSecret(ctx, spec.namespace, spec.name)
 	if err != nil {
 		return nil, fmt.Errorf("secret %s/%s: %w", spec.namespace, spec.name, err)
@@ -62,9 +67,13 @@ func (in *Installer) ensureSecret(ctx context.Context, spec secretSpec) (map[str
 	for k, v := range data {
 		values[k] = v
 	}
+	labels := map[string]any{ManagedLabel: "true"}
+	for k, v := range extra {
+		labels[k] = v
+	}
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "type": spec.typ,
-		"metadata":   map[string]any{"name": spec.name, "namespace": spec.namespace, "labels": map[string]any{ManagedLabel: "true"}},
+		"metadata":   map[string]any{"name": spec.name, "namespace": spec.namespace, "labels": labels},
 		"stringData": values,
 	}}
 	if err := in.cluster.CreateSecret(ctx, obj); err != nil {

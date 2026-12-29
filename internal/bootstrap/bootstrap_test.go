@@ -33,6 +33,8 @@ type recorder struct {
 	configMaps         map[string]map[string]string
 	configMapErr       error
 	ingress            map[string]string
+	// noCertificates: cert-manager never issues what is requested.
+	noCertificates bool
 }
 
 func (r *recorder) IngressMiddlewares(_ context.Context, namespace, name string) (string, error) {
@@ -113,6 +115,12 @@ func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) erro
 		return errors.New("boom")
 	}
 	r.applied = append(r.applied, obj.GetKind()+"/"+obj.GetName())
+	if name, _, _ := unstructured.NestedString(obj.Object, "spec", "secretName"); obj.GetKind() == "Certificate" && !r.noCertificates {
+		if r.secrets == nil {
+			r.secrets = map[string]map[string]string{}
+		}
+		r.secrets[obj.GetNamespace()+"/"+name] = map[string]string{"tls.crt": "crt", "ca.crt": "LINE1\nLINE2\n"}
+	}
 	if obj.GetKind() == "Secret" {
 		if r.secrets == nil {
 			r.secrets = map[string]map[string]string{}
@@ -162,7 +170,7 @@ func TestParseModulesKeepsTheCatalogOnly(t *testing.T) {
 func TestRunAppliesCRDsFirstThenArgoCDThenApplications(t *testing.T) {
 	rec := &recorder{notReady: 2}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=cert-manager")
 
 	if err := in.Run(context.Background(), req); err != nil {
@@ -191,7 +199,7 @@ func TestRunAppliesCRDsFirstThenArgoCDThenApplications(t *testing.T) {
 func TestStartReportsFailureAndRefusesConcurrentRuns(t *testing.T) {
 	rec := &recorder{failOn: "devzone-harbor"}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=harbor")
 	if err := in.Start(context.Background(), req); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -346,7 +354,7 @@ func TestRemoveIsRefusedDuringAnInstall(t *testing.T) {
 func TestRunLeavesModulesInstalledOutsideDevzone(t *testing.T) {
 	rec := &recorder{helm: map[string]bool{"cert-manager": true}}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=cert-manager,harbor;issuer=selfsigned")
 
 	if err := in.Run(context.Background(), req); err != nil {

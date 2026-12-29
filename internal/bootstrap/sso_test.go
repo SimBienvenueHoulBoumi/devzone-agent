@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -90,6 +89,8 @@ func (z *ssoZitadel) called(prefix string) []string {
 
 func ssoRecorder() *recorder {
 	return &recorder{
+		// Argo CD is left alone: these tests look at the sso module only (see argocd_access_test.go).
+		helm:       map[string]bool{ArgoNamespace: true},
 		secrets:    map[string]map[string]string{"zitadel/iam-admin-pat": {"pat": "admin-pat"}},
 		serviceIPs: map[string]string{"traefik/devzone-traefik": "10.96.0.50"},
 	}
@@ -116,7 +117,7 @@ func TestSSOModuleNeedsTheSelfSignedIssuer(t *testing.T) {
 func TestSSOPrepareConfiguresZitadelOnAFreshInstance(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &ssoZitadel{}
 	in.zitadel = z.api
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {
@@ -157,7 +158,7 @@ func TestSSOPrepareKeepsWhatZitadelAlreadyHas(t *testing.T) {
 	rec := ssoRecorder()
 	rec.secrets["sso/oauth2-proxy"] = map[string]string{"client-id": "cid", "client-secret": "kept", "cookie-secret": "kept"}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &ssoZitadel{
 		project: true, app: true, action: true, actionScript: groupsClaimScript, triggers: []string{"other", "act1"},
 		roles: []string{"portal", "superadmin"}, grant: []string{"portal", "superadmin", "nexus"},
@@ -183,7 +184,7 @@ func TestSSOPrepareKeepsWhatZitadelAlreadyHas(t *testing.T) {
 func TestSSOPrepareRepairsADriftedAction(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &ssoZitadel{project: true, app: true, action: true, actionScript: "old", triggers: []string{"other"},
 		roles: []string{"portal"}, grant: []string{"nexus"}}
 	in.zitadel = z.api
@@ -212,7 +213,7 @@ func TestSSOPrepareRepairsADriftedAction(t *testing.T) {
 func TestSSOPrepareReplacesTheFormerRoleKeys(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &ssoZitadel{project: true, app: true, action: true, actionScript: groupsClaimScript, triggers: []string{"act1"},
 		roles: []string{"portail", "argocd-lecture", "superadmin"}, grant: []string{"argocd-lecture", "nexus", "portail"}}
 	in.zitadel = z.api
@@ -281,7 +282,7 @@ func TestSSOValuesTrustZitadelThroughTraefikAndTheSharedCA(t *testing.T) {
 func TestSSOPrepareLeavesAnAdoptedZitadelAdminAlone(t *testing.T) {
 	rec := ssoRecorder()
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	z := &noAdminZitadel{ssoZitadel: ssoZitadel{project: true}}
 	in.zitadel = z.api
 	if err := in.Run(context.Background(), ssoRequest(t)); err != nil {

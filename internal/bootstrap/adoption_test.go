@@ -16,7 +16,7 @@ var adopted = map[string]string{adoptionIssuer: "devzone-ca", adoptionSSO: "trae
 func TestSignedRequestFollowsTheRecordedAdoption(t *testing.T) {
 	rec := &recorder{helm: map[string]bool{"traefik": true, "cert-manager": true}}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	owner, _ := ParseRequest("modules=traefik,cert-manager;domain=example.org;issuer=selfsigned")
 	owner.Issuer, owner.ClusterIssuer, owner.SSONamespace, owner.ZitadelService = "", "devzone-ca", "traefik", "zitadel"
 	if err := in.Run(context.Background(), owner); err != nil {
@@ -39,7 +39,7 @@ func TestAdoptedClusterGetsNoSecondAuthorityNorSSO(t *testing.T) {
 		configMaps: map[string]map[string]string{adoptionKey: adopted},
 	}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	fake := &fakeZitadel{}
 	in.zitadel = fake.api
 	req, err := ParseRequest("modules=traefik,cert-manager,cloudnative-pg,zitadel,sso;domain=example.org;issuer=selfsigned")
@@ -61,7 +61,7 @@ func TestAdoptedClusterGetsNoSecondAuthorityNorSSO(t *testing.T) {
 func TestUnreadableAdoptionStopsTheInstall(t *testing.T) {
 	rec := &recorder{configMapErr: errors.New("api down")}
 	in := NewInstaller(rec)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	req, _ := ParseRequest("modules=traefik")
 	if err := in.Run(context.Background(), req); err == nil || !strings.Contains(err.Error(), "adoption") {
 		t.Errorf("err = %v", err)

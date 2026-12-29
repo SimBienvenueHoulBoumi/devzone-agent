@@ -133,7 +133,7 @@ func (c *capture) Apply(ctx context.Context, obj *unstructured.Unstructured) err
 func TestInstallArgoCDFromTheRegistry(t *testing.T) {
 	c := &capture{recorder: &recorder{}}
 	in := NewInstaller(c)
-	in.sleep = func(time.Duration) {}
+	simulateClock(in)
 	if err := in.SetRegistry(testRegistry); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestInstallArgoCDTrustsTheInClusterRegistry(t *testing.T) {
 			RegistryNamespace + "/" + RegistryTLSSecret: {"ca.crt": "CA PEM", "tls.crt": cert},
 		}
 		in := NewInstaller(c)
-		in.sleep = func(time.Duration) {}
+		simulateClock(in)
 		if err := in.SetRegistry(registry); err != nil {
 			t.Fatal(err)
 		}
