@@ -48,13 +48,15 @@ jobs:
             [ "$code" -lt 400 ]
           done
           [ -n "$(~/devzonectl password)" ]
-          ps -o user=,args= -C devzonectl
-          ! ps -o user=,args= -C devzonectl | grep relay | grep -q '^root'
+          relay="$(systemctl show -p MainPID --value io.devzone.local.relay.service)"
+          owner="$(ps -o user= -p "$relay")"
+          echo "relay runs as $owner"
+          [ "$owner" != root ]
 
       - name: Run up again, it changes nothing
         run: |
           ~/devzonectl up --yes | tee again.txt
-          ! grep -q "administrator password" again.txt
+          if grep -q "administrator password" again.txt; then exit 1; fi
 
       - name: Stop, then start
         run: |
@@ -68,9 +70,9 @@ jobs:
         run: |
           echo devzone | ~/devzonectl delete
           diff /etc/hosts "$RUNNER_TEMP/hosts"
-          ! ls /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /usr/local/share/ca-certificates/devzone-local-ca.crt 2>/dev/null
-          ! systemctl cat io.devzone.local.relay.service 2>/dev/null
-          ! docker ps -a --format '{{.Names}}' | grep -x devzone
+          for f in /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /usr/local/share/ca-certificates/devzone-local-ca.crt; do [ ! -e "$f" ]; done
+          if systemctl cat io.devzone.local.relay.service 2>/dev/null; then exit 1; fi
+          if docker ps -a --format '{{.Names}}' | grep -x devzone; then exit 1; fi
 
       - name: Explain a failure
         if: failure()
@@ -105,15 +107,17 @@ jobs:
           openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out srv.crt
           openssl s_server -accept 28443 -cert srv.crt -key srv.key -www > /dev/null 2>&1 &
 
-          for i in 1 2; do sudo ./devzonectl machine apply --domain devzone.internal --ca ca.crt --http-port 28080 --https-port 28443; done
+          apply() { sudo ./devzonectl machine apply --domain devzone.internal --ca ca.crt --http-port 28080 --https-port 28443; }
+          apply
+          apply
           [ "$(grep -c 'grafana.devzone.internal' /etc/hosts)" = 1 ]
           security verify-cert -c srv.crt -p ssl -s devzone.internal
-          for i in 1 2 3 4 5; do sleep 2; /usr/bin/curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://devzone.internal/ && ok=1 && break; done
+          for _ in 1 2 3 4 5; do sleep 2; /usr/bin/curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://devzone.internal/ && ok=1 && break; done
           [ "$ok" = 1 ]
-          ls -l /usr/local/libexec/devzone-local/devzonectl | grep -q '^-rwxr-xr-x.* root'
+          [ "$(stat -f '%Su %Lp' /usr/local/libexec/devzone-local/devzonectl)" = "root 755" ]
 
           sudo ./devzonectl machine remove
           diff /etc/hosts hosts.before
-          ! security verify-cert -c srv.crt -p ssl -s devzone.internal
-          ! ls /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /Library/LaunchDaemons/io.devzone.local.relay.plist
-          ! sudo launchctl print system/io.devzone.local.relay
+          if security verify-cert -c srv.crt -p ssl -s devzone.internal; then exit 1; fi
+          for f in /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /Library/LaunchDaemons/io.devzone.local.relay.plist; do [ ! -e "$f" ]; done
+          if sudo launchctl print system/io.devzone.local.relay; then exit 1; fi
