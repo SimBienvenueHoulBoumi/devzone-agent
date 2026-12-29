@@ -135,18 +135,20 @@ func (l *Link) bootstrapAnswer(ctx context.Context, ins instruction.Instruction)
 	return resp
 }
 
-// removeAnswer decides on a verified remove-module instruction and deletes the module's Application when accepted.
-// Refusals: not_allowed (no --allow-bootstrap), invalid_modules (outside the catalog), busy (install running).
+// removeAnswer decides on a verified remove-module instruction and removes the module when accepted; its data only with data=erase.
+// Refusals: not_allowed (no --allow-bootstrap), invalid_modules (outside the catalog), busy (install running), not_erasable (namespace shared).
 func (l *Link) removeAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
 	resp := bootstrapResponse{Type: instruction.TypeRemoveModule, Nonce: ins.Nonce}
-	module, err := bootstrap.ParseModule(ins.Params)
+	module, erase, err := bootstrap.ParseRemoval(ins.Params)
 	switch {
 	case l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx):
 		resp.Error = "not_allowed"
 	case err != nil:
 		resp.Error = "invalid_modules"
 	default:
-		if err := l.cfg.Base.Remove(ctx, module); err != nil {
+		if err := l.cfg.Base.Remove(ctx, module, erase); errors.Is(err, bootstrap.ErrNotErasable) {
+			resp.Error = "not_erasable"
+		} else if err != nil {
 			if !errors.Is(err, bootstrap.ErrBusy) {
 				l.cfg.Logger.Warn("module removal failed", "module", module.Name, "err", err)
 			}

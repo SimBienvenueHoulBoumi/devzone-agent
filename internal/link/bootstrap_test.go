@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
@@ -16,6 +17,8 @@ type fakeBase struct {
 	busy    bool
 	started [][]string
 	removed []string
+	// erased: the last removal erases the data. shared: the namespace holds something else.
+	erased, shared bool
 	// standby: modules put to sleep (true) or woken up (false).
 	standby map[string]bool
 	// standbyErr: failure of the next standby.
@@ -30,11 +33,14 @@ func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) e
 	return nil
 }
 
-func (f *fakeBase) Remove(_ context.Context, m bootstrap.Module) error {
+func (f *fakeBase) Remove(_ context.Context, m bootstrap.Module, erase bool) error {
 	if f.busy {
 		return bootstrap.ErrBusy
 	}
-	f.removed = append(f.removed, m.Name)
+	if f.shared {
+		return bootstrap.ErrNotErasable
+	}
+	f.removed, f.erased = append(f.removed, m.Name), erase
 	return nil
 }
 
@@ -107,6 +113,9 @@ func TestRemoveAnswer(t *testing.T) {
 		err      string
 	}{
 		{"accepted with the opt-in", &fakeBase{allowed: true}, "module=harbor", true, ""},
+		{"accepted with the data", &fakeBase{allowed: true}, "module=gitlab;data=erase", true, ""},
+		{"refused in a shared namespace", &fakeBase{allowed: true, shared: true}, "module=gitlab;data=erase", false, "not_erasable"},
+		{"refused for a platform module", &fakeBase{allowed: true}, "module=zitadel;data=erase", false, "invalid_modules"},
 		{"refused without the opt-in", &fakeBase{}, "module=harbor", false, "not_allowed"},
 		{"refused outside the catalog", &fakeBase{allowed: true}, "module=evil", false, "invalid_modules"},
 		{"refused while installing", &fakeBase{allowed: true, busy: true}, "module=harbor", false, "busy"},
@@ -121,6 +130,9 @@ func TestRemoveAnswer(t *testing.T) {
 			resp := l.removeAnswer(context.Background(), instruction.Instruction{Nonce: "n1", Params: tt.params})
 			if resp.Accepted != tt.accepted || resp.Error != tt.err || resp.Nonce != "n1" || resp.Type != instruction.TypeRemoveModule {
 				t.Errorf("answer = %+v", resp)
+			}
+			if tt.base.erased != (tt.accepted && strings.HasSuffix(tt.params, "erase")) {
+				t.Errorf("erased = %v", tt.base.erased)
 			}
 			if tt.accepted != (len(tt.base.removed) == 1) {
 				t.Errorf("removed = %v", tt.base.removed)

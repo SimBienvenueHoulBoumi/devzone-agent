@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -40,6 +41,65 @@ type recorder struct {
 	syncOptions, scaled []string
 	// noCertificates: cert-manager never issues what is requested.
 	noCertificates bool
+	// sources: applied Applications; terminating: those being removed; last: applied objects, to tell a change.
+	sources     map[string]map[string]any
+	terminating map[string]bool
+	last        map[string]string
+	// changed: objects that ApplyReport changed. hibernated: databases stopped (true) or started.
+	changed    []string
+	hibernated map[string]bool
+	// erased: namespaces asked to go; gone: those that have.
+	erased []string
+	gone   map[string]bool
+	// others: Applications of somebody else, by namespace.
+	others map[string]string
+}
+
+func (r *recorder) ApplyReport(ctx context.Context, obj *unstructured.Unstructured) (bool, error) {
+	key := obj.GetKind() + " " + obj.GetNamespace() + "/" + obj.GetName()
+	before := r.last[key]
+	err := r.Apply(ctx, obj)
+	changed := err == nil && r.last[key] != before
+	if changed {
+		r.changed = append(r.changed, key)
+	}
+	return changed, err
+}
+
+func (r *recorder) DeleteSecret(_ context.Context, namespace, name string) error {
+	delete(r.secrets, namespace+"/"+name)
+	return nil
+}
+
+func (r *recorder) DeleteNamespace(_ context.Context, name string) (bool, error) {
+	r.erased = append(r.erased, name)
+	return r.gone[name], nil
+}
+
+func (r *recorder) HibernateDatabase(_ context.Context, namespace, name string, on bool) error {
+	if r.hibernated == nil {
+		r.hibernated = map[string]bool{}
+	}
+	r.hibernated[namespace+"/"+name] = on
+	return nil
+}
+
+func (r *recorder) ApplicationSource(_ context.Context, name string) (map[string]any, bool, error) {
+	s, ok := r.sources[name]
+	return s, ok && !r.terminating[name], nil
+}
+
+func (r *recorder) ApplicationsIn(_ context.Context, namespace string) ([]string, error) {
+	var out []string
+	for _, m := range catalog {
+		if _, ok := r.sources[ApplicationName(m)]; ok && m.Namespace == namespace {
+			out = append(out, ApplicationName(m))
+		}
+	}
+	if o := r.others[namespace]; o != "" {
+		out = append(out, o)
+	}
+	return out, nil
 }
 
 func (r *recorder) IngressMiddlewares(_ context.Context, namespace, name string) (string, error) {
@@ -103,6 +163,9 @@ func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asleep, found := r.asleep[name]
+	if _, applied := r.sources[name]; applied && !r.terminating[name] {
+		found = true
+	}
 	return asleep, found, nil
 }
 
@@ -137,6 +200,14 @@ func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) erro
 		return errors.New("boom")
 	}
 	r.applied = append(r.applied, obj.GetKind()+"/"+obj.GetName())
+	if r.last == nil {
+		r.last, r.sources = map[string]string{}, map[string]map[string]any{}
+	}
+	raw, _ := json.Marshal(obj.Object)
+	r.last[obj.GetKind()+" "+obj.GetNamespace()+"/"+obj.GetName()] = string(raw)
+	if obj.GetKind() == "Application" {
+		r.sources[obj.GetName()], _, _ = unstructured.NestedMap(obj.Object, "spec", "source")
+	}
 	if name, _, _ := unstructured.NestedString(obj.Object, "spec", "secretName"); obj.GetKind() == "Certificate" && !r.noCertificates {
 		if r.secrets == nil {
 			r.secrets = map[string]map[string]string{}
@@ -352,7 +423,7 @@ func TestRemoveDeletesTheModuleApplication(t *testing.T) {
 	rec := &recorder{}
 	in := NewInstaller(rec)
 	m, _ := ParseModule("module=kyverno")
-	if err := in.Remove(context.Background(), m); err != nil {
+	if err := in.Remove(context.Background(), m, false); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if len(rec.deleted) != 1 || rec.deleted[0] != "devzone-kyverno" {
@@ -365,7 +436,7 @@ func TestRemoveIsRefusedDuringAnInstall(t *testing.T) {
 	in := NewInstaller(rec)
 	in.phase = PhaseApplying
 	m, _ := ParseModule("module=kyverno")
-	if err := in.Remove(context.Background(), m); !errors.Is(err, ErrBusy) {
+	if err := in.Remove(context.Background(), m, false); !errors.Is(err, ErrBusy) {
 		t.Errorf("Remove while installing: err = %v, want ErrBusy", err)
 	}
 	if len(rec.deleted) != 0 {

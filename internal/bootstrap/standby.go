@@ -56,6 +56,7 @@ func (in *Installer) Standby(ctx context.Context, m Module, asleep bool) error {
 	if busy {
 		return ErrBusy
 	}
+	defer in.exclusive()()
 	_, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(m))
 	if err != nil {
 		return err
@@ -134,6 +135,12 @@ func standbyApplication(m Module, asleep bool) *unstructured.Unstructured {
 func (in *Installer) asleep(ctx context.Context, module string) (bool, error) {
 	asleep, _, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(Module{Name: module}))
 	return asleep, err
+}
+
+// awake indique si le service est installé et n'est pas en veille ; retiré, ses secrets gardés ne le font pas appeler.
+func (in *Installer) awake(ctx context.Context, module string) (bool, error) {
+	asleep, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(Module{Name: module}))
+	return found && !asleep, err
 }
 
 // isAsleep lit la trace de veille d'une Application.

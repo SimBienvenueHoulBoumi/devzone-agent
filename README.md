@@ -65,13 +65,17 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   (`modules=traefik,harbor`) sont inclus dans la signature (dernière ligne). L'agent
   répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
   (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
-- **Instruction `remove-module`** : paramètre signé `module=harbor` (catalogue seul).
 - **Instruction `upgrade`** : paramètre signé `version=vX.Y.Z` ; l'agent change seulement le tag de sa propre image
   (même registre, paquet hors ligne compris) et redémarre. Droits : `get` et `patch` sur le seul déploiement
   `devzone-agent`. Refus : `invalid_version`, `failed`. Une mise à jour ne se lance que depuis la console.
-  L'agent supprime l'Application `devzone-harbor` ; le finalizer d'Argo CD retire
-  ensuite les ressources du module. Mêmes refus que `bootstrap` ; une Application
-  déjà absente est acceptée.
+- **Instruction `remove-module`** : `module=gitlab` supprime l'Application `devzone-gitlab` ; le finalizer d'Argo CD
+  retire les ressources du module, et la base de GitLab est arrêtée. Volumes, base et secrets restent : une nouvelle
+  installation les reprend. `module=gitlab;data=erase` efface ensuite le namespace du service, définitivement ; possible
+  pour GitLab, Nexus et les métriques seulement, et repris après un redémarrage de l'agent. Mêmes refus que
+  `bootstrap`, plus `not_erasable` (le namespace contient autre chose) ; une Application déjà absente est acceptée.
+- **Réglages des services** : toutes les 10 minutes, l'agent prépare de nouveau GitLab, Nexus et les métriques avec le
+  code de leur installation et remet ce qui manque ou a changé (identifiants de connexion, routes, adresse de Traefik).
+  Jamais une autre version, jamais un secret dont dépendent les données ; arrêt après trois corrections en une heure.
 - **Instruction `standby`** : `module=gitlab;state=asleep` arrête GitLab ou Nexus et libère sa mémoire, `state=awake`
   le relance. Rien n'est supprimé. L'agent met son StatefulSet à 0 réplique ; son Application Argo CD porte
   l'annotation `devzone.dev/asleep` et ignore ce nombre : ni Argo CD ni une autre installation ne le relancent. La base de GitLab reste allumée.
