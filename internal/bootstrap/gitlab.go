@@ -18,6 +18,7 @@ const (
 	gitlabNamespace = "gitlab"
 	gitlabDBUser    = "gitlab"
 	gitlabRootUser  = "root"
+	gitlabDatabase  = "gitlab-db"
 	// gitlabOIDCSecret : identifiants de l'application OIDC « gitlab » de Zitadel (clés clientId, clientSecret).
 	gitlabOIDCSecret = "gitlab-oidc"
 	// gitlabConfigSecret : configuration Omnibus (gitlab.rb), clé config.
@@ -89,10 +90,10 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 	if err := in.waitCRDs(ctx, []string{cnpgClusterCRD}, dependencyWait); err != nil {
 		return err
 	}
-	return in.applyCR(ctx, &unstructured.Unstructured{Object: map[string]any{
+	if err := in.applyCR(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "postgresql.cnpg.io/v1",
 		"kind":       "Cluster",
-		"metadata":   map[string]any{"name": "gitlab-db", "namespace": ns},
+		"metadata":   map[string]any{"name": gitlabDatabase, "namespace": ns},
 		"spec": map[string]any{
 			// Image épinglée (versions.yaml) : connue du paquet hors ligne, réécrite vers son registre local.
 			"imageName": req.Image(PinnedImage("postgresql")),
@@ -109,7 +110,11 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 				},
 			}},
 		},
-	}})
+	}}); err != nil {
+		return err
+	}
+	// Arrêtée par un retrait qui a gardé les données.
+	return in.cluster.HibernateDatabase(ctx, ns, gitlabDatabase, false)
 }
 
 // gitlabSignIn prépare la connexion par Zitadel ; nil : connexion locale seule.
@@ -415,7 +420,7 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 			"hostAliases": []any{map[string]any{"ip": oidc.TraefikIP, "hostnames": []any{req.Host("zitadel")}}},
 			// Pourquoi : la configuration est lue dans une variable d'environnement ; sans cette empreinte, un pod
 			// déjà lancé garderait l'ancienne.
-			"annotations": map[string]any{"devzone.dev/sign-in": fmt.Sprintf("%x", sha256.Sum256([]byte(gitlabSignInBlock(req, oidc))))},
+			"annotations": map[string]any{signInAnnotation: fmt.Sprintf("%x", sha256.Sum256([]byte(gitlabSignInBlock(req, oidc))))},
 		}
 		// Pourquoi attendre : cert-manager émet le certificat après l'ingress, donc après la création du pod. Une
 		// autorité publique ne donne pas de ca.crt : rien à copier. Au bout de 5 min, GitLab démarre quand même.

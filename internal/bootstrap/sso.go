@@ -196,7 +196,7 @@ func (in *Installer) traefikIP(ctx context.Context) (string, error) {
 				return ip, nil
 			}
 		}
-		if in.now().After(deadline) {
+		if in.upkeep || in.now().After(deadline) {
 			return "", fmt.Errorf("traefik: no service with an address in namespace %s", traefikNamespace)
 		}
 		if ctx.Err() != nil {

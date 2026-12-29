@@ -136,7 +136,8 @@ func (in *Installer) withZitadelAdmin(ctx context.Context, f func(adminToken str
 				return nil
 			}
 		}
-		if in.now().After(deadline) {
+		// L'entretien n'attend pas : il repasse dans dix minutes.
+		if in.upkeep || in.now().After(deadline) {
 			return fmt.Errorf("zitadel: %w", lastErr)
 		}
 		if ctx.Err() != nil {

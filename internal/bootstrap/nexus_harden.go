@@ -33,7 +33,7 @@ func (in *Installer) hardenNexus(ctx context.Context) error {
 	if _, installed, err := in.cluster.GetSecret(ctx, nexusNamespace, nexusKeySecret); err != nil || !installed {
 		return err
 	}
-	if asleep, err := in.asleep(ctx, "nexus"); err != nil || asleep {
+	if awake, err := in.awake(ctx, "nexus"); err != nil || !awake {
 		return err
 	}
 	root, found, err := in.cluster.GetSecret(ctx, nexusNamespace, "nexus-root")

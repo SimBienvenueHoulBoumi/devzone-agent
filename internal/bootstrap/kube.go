@@ -40,6 +40,8 @@ var (
 	ingressResource     = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	configMapResource   = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	serviceResource     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	namespaceResource   = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	databaseResource    = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
 	middlewareResource  = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
 
@@ -304,6 +306,121 @@ func (k *Kube) ScaleStatefulSet(ctx context.Context, namespace, name string, rep
 	return err
 }
 
+// DeleteSecret supprime un Secret ; NotFound est ignoré (idempotent).
+func (k *Kube) DeleteSecret(ctx context.Context, namespace, name string) error {
+	err := k.dyn.Resource(secretResource).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// DeleteNamespace demande la suppression du namespace ; gone est vrai quand il n'existe plus.
+func (k *Kube) DeleteNamespace(ctx context.Context, name string) (bool, error) {
+	client := k.dyn.Resource(namespaceResource)
+	ns, err := client.Get(ctx, name, metav1.GetOptions{})
+	if err == nil && ns.GetDeletionTimestamp() == nil {
+		err = client.Delete(ctx, name, metav1.DeleteOptions{})
+	}
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
+}
+
+// hibernationAnnotation : CloudNativePG arrête la base et garde ses volumes tant qu'elle vaut « on ».
+const hibernationAnnotation = "cnpg.io/hibernation"
+
+// HibernateDatabase arrête ou relance une base CloudNativePG ; n'écrit que si son état change.
+func (k *Kube) HibernateDatabase(ctx context.Context, namespace, name string, on bool) error {
+	client := k.dyn.Resource(databaseResource).Namespace(namespace)
+	db, err := client.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil || (db.GetAnnotations()[hibernationAnnotation] == "on") == on {
+		return err
+	}
+	value := "off"
+	if on {
+		value = "on"
+	}
+	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, hibernationAnnotation, value)
+	_, err = client.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: StandbyFieldManager})
+	return err
+}
+
+// ApplicationSource lit spec.source ; absente ou en suppression, found est faux.
+func (k *Kube) ApplicationSource(ctx context.Context, name string) (map[string]any, bool, error) {
+	app, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, false, nil
+	}
+	if err != nil || app.GetDeletionTimestamp() != nil {
+		return nil, false, err
+	}
+	source, _, err := unstructured.NestedMap(app.Object, "spec", "source")
+	return source, err == nil, err
+}
+
+// ApplicationsIn nomme les Applications dont la destination est le namespace.
+func (k *Kube) ApplicationsIn(ctx context.Context, namespace string) ([]string, error) {
+	list, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, app := range list.Items {
+		if ns, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace"); ns == namespace {
+			out = append(out, app.GetName())
+		}
+	}
+	return out, nil
+}
+
+// ApplyReport applique l'objet et indique si le cluster en a été changé.
+func (k *Kube) ApplyReport(ctx context.Context, obj *unstructured.Unstructured) (bool, error) {
+	before, err := k.revision(ctx, obj)
+	if err != nil {
+		return false, err
+	}
+	if err := k.Apply(ctx, obj); err != nil {
+		return false, err
+	}
+	after, err := k.revision(ctx, obj)
+	return before != after, err
+}
+
+// revision : génération de l'objet, qui ignore son état ; à défaut (Secret, ConfigMap), sa version. Vide s'il est absent.
+func (k *Kube) revision(ctx context.Context, obj *unstructured.Unstructured) (string, error) {
+	gvk := obj.GroupVersionKind()
+	mapping, err := k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if meta.IsNoMatchError(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var ri dynamic.ResourceInterface = k.dyn.Resource(mapping.Resource)
+	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+		ri = k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace())
+	}
+	got, err := ri.Get(ctx, obj.GetName(), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if g := got.GetGeneration(); g != 0 {
+		return fmt.Sprintf("%s generation %d", got.GetUID(), g), nil
+	}
+	return fmt.Sprintf("%s version %s", got.GetUID(), got.GetResourceVersion()), nil
+}
+
 // DeleteApplication supprime l'Application en premier plan ; NotFound est ignoré (idempotent).
 func (k *Kube) DeleteApplication(ctx context.Context, name string) error {
 	policy := metav1.DeletePropagationForeground
@@ -340,6 +457,11 @@ type ModuleStatus struct {
 	// Asleep : module en veille, arrêté à la demande d'un administrateur. CanSleep : il peut l'être.
 	Asleep   bool `json:"asleep,omitempty"`
 	CanSleep bool `json:"canSleep,omitempty"`
+	// Removing : module en cours de retrait, ou dont les données s'effacent. Erasable : ses données peuvent être effacées.
+	Removing bool `json:"removing,omitempty"`
+	Erasable bool `json:"erasable,omitempty"`
+	// Attention : l'agent ne peut pas remettre seul ce module en état ; Message dit pourquoi, la console ouvre une alerte.
+	Attention bool `json:"attention,omitempty"`
 }
 
 // moduleURL : première adresse https de status.summary.externalURLs, au plus maxModuleURL caractères.
@@ -408,11 +530,13 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 func (r *Reporter) Status(ctx context.Context) *Status {
 	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
 	var external, requested []string
-	var warnings map[string]string
+	var warnings, notices map[string]string
+	var erasing []string
 	if r.installer != nil {
 		st.Phase, st.Error, requested = r.installer.State()
 		external = r.installer.External()
 		warnings = r.installer.Warnings()
+		notices, erasing = r.installer.serviceState()
 	}
 	running := st.Phase == PhaseInstalling || st.Phase == PhaseApplying
 	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
@@ -426,6 +550,13 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 			if !seen[name] {
 				seen[name] = true
 				st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: SyncExternal, Health: "Healthy"})
+			}
+		}
+		// Données en cours d'effacement : le module reste visible jusqu'à la fin.
+		for _, name := range erasing {
+			if !seen[name] {
+				seen[name] = true
+				st.Modules = append(st.Modules, ModuleStatus{Name: name, Removing: true, Erasable: true})
 			}
 		}
 		if !running {
@@ -450,8 +581,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		name := app.GetLabels()[ModuleLabel]
 		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
-			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), warnings[name])), URL: moduleURL(app.Object),
-			Asleep: isAsleep(&app), CanSleep: standbyWorkloads[name][1] != ""})
+			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), firstNonEmpty(notices[name], warnings[name]))), URL: moduleURL(app.Object),
+			Asleep: isAsleep(&app), CanSleep: standbyWorkloads[name][1] != "",
+			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
@@ -466,12 +598,12 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// Remove retire un module du socle ; sans Installer, rien ne peut être retiré.
-func (r *Reporter) Remove(ctx context.Context, m Module) error {
+// Remove retire un module du socle, et ses données si erase ; sans Installer, rien ne peut être retiré.
+func (r *Reporter) Remove(ctx context.Context, m Module, erase bool) error {
 	if r.installer == nil {
 		return ErrBusy
 	}
-	return r.installer.Remove(ctx, m)
+	return r.installer.Remove(ctx, m, erase)
 }
 
 // Standby met un module en veille ou le réveille ; sans Installer, rien ne peut l'être.
