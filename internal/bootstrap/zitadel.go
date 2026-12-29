@@ -99,6 +99,9 @@ func zitadelConfig(req Request, app, super, admin map[string]string) (string, er
 				"Username": super["username"], "Password": super["password"], "SSL": map[string]any{"Mode": "require"},
 			},
 		}},
+		// Pourquoi : ouverte par défaut, l'inscription laisserait quiconque atteint la page créer un compte. Lu à la seule
+		// création : un administrateur qui la rouvre dans Zitadel garde son choix.
+		"DefaultInstance": map[string]any{"LoginPolicy": map[string]any{"AllowRegister": false}},
 		"FirstInstance": map[string]any{"Org": map[string]any{
 			"Name": zitadelFirstOrg,
 			"Human": map[string]any{
