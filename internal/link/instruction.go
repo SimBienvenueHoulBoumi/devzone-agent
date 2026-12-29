@@ -13,11 +13,15 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/instruction"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/repair"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/selfupdate"
 )
 
 // inventoryTimeout bounds collecting and sending an inventory requested by the platform.
 const inventoryTimeout = 15 * time.Second
+
+// repairStartTimeout borne la vérification de la cible et le lancement d'une réparation.
+const repairStartTimeout = 15 * time.Second
 
 // inventoryResponse is the response to an "inventory" instruction.
 type inventoryResponse struct {
@@ -63,6 +67,8 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
 	case instruction.ActionUpgrade:
 		return l.answer(ctx, conn, writeMu, ins, l.upgradeAnswer(ctx, ins))
+	case instruction.ActionRepair:
+		return l.answer(ctx, conn, writeMu, ins, l.repairAnswer(ctx, ins))
 	default:
 		l.cfg.Logger.Warn("instruction rejected: action outside contract", "action", ins.Action)
 		return nil
@@ -167,6 +173,45 @@ func (l *Link) upgradeAnswer(ctx context.Context, ins instruction.Instruction) b
 			l.cfg.Logger.Info("agent upgrade requested by the console", "version", version)
 			resp.Accepted = true
 		}
+	}
+	return resp
+}
+
+// repairAnswer lance une réparation signée ; son issue vérifiée suit dans les messages de vie.
+// Refus : not_allowed (sans opt-in), unsupported, invalid_target, protected, busy, no_previous_version,
+// no_memory_limit, limit_reached, failed.
+func (l *Link) repairAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeRepair, Nonce: ins.Nonce}
+	if l.cfg.Repairer == nil || l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
+		resp.Error = "not_allowed"
+		return resp
+	}
+	req, err := repair.Parse(ins.Params)
+	if err == nil {
+		startCtx, cancel := context.WithTimeout(ctx, repairStartTimeout)
+		defer cancel()
+		err = l.cfg.Repairer.Start(startCtx, ins.ID, req)
+	}
+	switch {
+	case err == nil:
+		resp.Accepted = true
+	case errors.Is(err, repair.ErrUnsupported):
+		resp.Error = "unsupported"
+	case errors.Is(err, repair.ErrInvalidTarget):
+		resp.Error = "invalid_target"
+	case errors.Is(err, repair.ErrProtected):
+		resp.Error = "protected"
+	case errors.Is(err, repair.ErrBusy):
+		resp.Error = "busy"
+	case errors.Is(err, repair.ErrNoPreviousVersion):
+		resp.Error = "no_previous_version"
+	case errors.Is(err, repair.ErrNoMemoryLimit):
+		resp.Error = "no_memory_limit"
+	case errors.Is(err, repair.ErrLimitReached):
+		resp.Error = "limit_reached"
+	default:
+		l.cfg.Logger.Warn("repair failed to start", "target", req.Target(), "err", err)
+		resp.Error = "failed"
 	}
 	return resp
 }
