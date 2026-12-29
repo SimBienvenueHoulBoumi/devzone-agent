@@ -133,8 +133,10 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   Nexus CE n'a pas d'OIDC : son interface passe derrière le SSO (rôles `nexus`, administration, et `nexus-read`,
   lecture seule), qui transmet l'identifiant Zitadel dans un en-tête cru par Nexus (Rut Auth). Cet en-tête est
   effacé sur toutes les routes, Nexus n'est joignable que par Traefik (NetworkPolicy), et rien n'est activé avant
-  la version 3.98.0 (CVE-2026-113374). `/repository`, `/service/rest` et `/v2` restent sans SSO : Maven, npm et
-  Docker gardent les comptes propres à Nexus.
+  la version 3.98.0 (CVE-2026-113374). Sans session devzone, `/repository`, `/service/rest` et `/v2` restent sans
+  SSO : Maven, npm et Docker gardent les comptes propres à Nexus.
+  Les scripts de Nexus sont refusés, l'accès anonyme est fermé, et ses mots de passe sont chiffrés par une clé propre
+  à l'installation (`nexus/nexus-secrets`), à conserver avec son volume : sans elle, ils sont illisibles.
   Accès : toutes les minutes, l'agent applique à GitLab et Nexus les rôles donnés ou retirés dans la console
   (comptes Nexus créés, modifiés ou désactivés, jamais supprimés ; `admin` et les comptes de CI ne sont pas
   touchés). Si Zitadel ne répond pas ou répond à moitié, rien ne change. Une session GitLab déjà ouverte dure

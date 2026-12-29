@@ -31,7 +31,7 @@ var nexusRoles = []struct {
 	{serviceRole{"nexus-read", "Nexus (read only)"}, "nx-anonymous"},
 }
 
-// nexusPrepare crée le namespace et le mot de passe root de Nexus (lu par le Job de configuration du chart), puis
+// nexusPrepare crée le namespace, le mot de passe root de Nexus et sa clé de chiffrement, puis
 // place l'interface derrière le SSO quand il y en a un.
 func nexusPrepare(ctx context.Context, in *Installer, req Request) error {
 	if err := in.cluster.EnsureNamespace(ctx, nexusNamespace); err != nil {
@@ -41,6 +41,9 @@ func nexusPrepare(ctx context.Context, in *Installer, req Request) error {
 		p, err := strongPassword()
 		return map[string]string{"password": p}, err
 	}}); err != nil {
+		return err
+	}
+	if _, err := in.ensureSecret(ctx, secretSpec{nexusNamespace, nexusKeySecret, "Opaque", newNexusKey}); err != nil {
 		return err
 	}
 	if !req.hasSSO() || req.TLSIssuer() == "" {
@@ -199,11 +202,16 @@ func nexusValuesWith(req Request, sso bool) map[string]any {
 			"limits":   map[string]any{"memory": "3Gi"},
 		},
 		"rootPassword": map[string]any{"secret": "nexus-root", "key": "password"},
-		// Pourquoi un hook : Kubernetes supprime ce Job 10 min après sa fin ; suivi comme une ressource ordinaire, il
-		// manquerait et Argo CD le relancerait sans fin. Un hook ne tourne qu'à chaque synchronisation.
-		"config": map[string]any{"enabled": true, "job": map[string]any{"annotations": map[string]any{
-			"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation",
-		}}},
+		// Pourquoi sans le Job de configuration du chart : il n'agit qu'en autorisant les scripts, qui exécutent du code
+		// dans Nexus. L'agent ferme lui-même l'accès anonyme (hardenNexus) ; ses réglages de premier démarrage restent.
+		"config": map[string]any{"enabled": false},
+		"properties": []any{
+			"nexus.scripts.allowCreation=false", "nexus.scripts.allowExecution=false",
+			"nexus.blobstore.provisionDefaults=true", "nexus.skipDefaultRepositories=true",
+		},
+		"env":               []any{map[string]any{"name": "NEXUS_SECRETS_KEY_FILE", "value": nexusKeyDir + "/" + nexusKeyFile}},
+		"extraVolumes":      []any{map[string]any{"name": "secrets-key", "secret": map[string]any{"secretName": nexusKeySecret}}},
+		"extraVolumeMounts": []any{map[string]any{"name": "secrets-key", "mountPath": nexusKeyDir, "readOnly": true}},
 		"ingress": map[string]any{
 			"enabled": true, "ingressClassName": IngressClass, "annotations": annotations,
 			"hosts": []any{host}, "tls": tls,
