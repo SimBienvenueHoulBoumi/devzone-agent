@@ -163,7 +163,13 @@ func nexusValuesWith(req Request, sso bool) map[string]any {
 	}
 	portalLink(annotations, "Nexus", "Maven, npm and PyPI libraries", roles...)
 	return map[string]any{
-		"persistence":  map[string]any{"enabled": true, "size": "20Gi"},
+		"persistence": map[string]any{"enabled": true, "size": "20Gi"},
+		// Pourquoi : sans limite propre, le namespace peut en imposer une de 1 Gio, soit la seule mémoire de Java
+		// (-Xmx1024m) : Nexus est alors arrêté par manque de mémoire. 3 Gio : la part comptée par le catalogue.
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": "250m", "memory": "1536Mi"},
+			"limits":   map[string]any{"memory": "3Gi"},
+		},
 		"rootPassword": map[string]any{"secret": "nexus-root", "key": "password"},
 		// Pourquoi un hook : Kubernetes supprime ce Job 10 min après sa fin ; suivi comme une ressource ordinaire, il
 		// manquerait et Argo CD le relancerait sans fin. Un hook ne tourne qu'à chaque synchronisation.
