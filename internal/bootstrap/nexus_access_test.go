@@ -21,6 +21,9 @@ type fakeNexus struct {
 	capability bool
 	down       bool
 	writes     []string
+	anonymous  bool
+	defaultKey bool
+	encrypted  int
 }
 
 func (n *fakeNexus) api(_ context.Context, password, method, path string, in, out any) (string, error) {
@@ -57,6 +60,25 @@ func (n *fakeNexus) api(_ context.Context, password, method, path string, in, ou
 		_ = json.Unmarshal([]byte(`[{"type":"rutauth"}]`), out)
 	case path == "/capabilities" && method == http.MethodPost:
 		n.capability = true
+	case path == "/security/anonymous" && method == http.MethodGet:
+		b, _ := json.Marshal(map[string]any{"enabled": n.anonymous, "userId": "anonymous", "realmName": "NexusAuthorizingRealm"})
+		_ = json.Unmarshal(b, out)
+	case path == "/security/anonymous":
+		var a struct {
+			Enabled bool   `json:"enabled"`
+			UserID  string `json:"userId"`
+		}
+		_ = json.Unmarshal(raw, &a)
+		n.anonymous = a.Enabled || a.UserID != "anonymous"
+	case path == "/status/check":
+		b, _ := json.Marshal(map[string]any{nexusDefaultKeyCheck: map[string]any{"healthy": !n.defaultKey}, "Scripting": map[string]any{"healthy": true}})
+		_ = json.Unmarshal(b, out)
+	case path == "/secrets/encryption/re-encrypt":
+		var a map[string]string
+		_ = json.Unmarshal(raw, &a)
+		if a["secretKeyId"] == nexusKeyID {
+			n.encrypted++
+		}
 	}
 	return n.version, nil
 }
@@ -254,5 +276,54 @@ func TestTheNexusPagesKeepTheIdentityOnTheAPI(t *testing.T) {
 		if cookie.MatchString(value) != want {
 			t.Errorf("cookie %q: want %v", value, want)
 		}
+	}
+}
+
+func TestNexusIsHardenedWithAndWithoutSSO(t *testing.T) {
+	rec, _, n, in, _ := adoptedNexus(t)
+	delete(rec.configMaps, ArgoNamespace+"/"+accessConfigMap) // sans SSO, aucun rôle à appliquer
+	n.anonymous, n.defaultKey = true, true
+	// La tâche de Nexus peut être interrompue : elle est redemandée tant que la clé par défaut est signalée.
+	for want := 1; want <= 2; want++ {
+		if err := in.SyncAccess(context.Background()); err != nil || n.anonymous || n.encrypted != want {
+			t.Fatalf("pass %d: err = %v, anonymous = %v, encrypted = %d", want, err, n.anonymous, n.encrypted)
+		}
+	}
+	n.defaultKey, n.writes = false, nil
+	if err := in.SyncAccess(context.Background()); err != nil || len(n.writes) != 0 {
+		t.Errorf("nothing left to do, but wrote %v, %v", n.writes, err)
+	}
+	delete(rec.secrets, "nexus/"+nexusKeySecret)
+	n.down = true
+	if err := in.SyncAccess(context.Background()); err != nil {
+		t.Errorf("nexus not installed: %v", err)
+	}
+}
+
+// Une clé remplacée rendrait illisibles les mots de passe déjà chiffrés par Nexus.
+func TestNexusKeepsItsEncryptionKey(t *testing.T) {
+	rec, _, _, in, req := adoptedNexus(t)
+	first := rec.secrets["nexus/"+nexusKeySecret][nexusKeyFile]
+	var file struct {
+		Active string
+		Keys   []struct{ ID, Key string }
+	}
+	if err := json.Unmarshal([]byte(first), &file); err != nil || file.Active != nexusKeyID || len(file.Keys) != 1 || file.Keys[0].ID != nexusKeyID || len(file.Keys[0].Key) < 32 {
+		t.Fatalf("invalid key file (%v)", err)
+	}
+	if err := in.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if rec.secrets["nexus/"+nexusKeySecret][nexusKeyFile] != first {
+		t.Error("the encryption key was replaced by a second installation")
+	}
+}
+
+func TestNexusRefusesScripts(t *testing.T) {
+	values := nexusValues(Request{Domain: "example.org"})
+	properties, _ := json.Marshal(values["properties"])
+	config, _ := values["config"].(map[string]any)
+	if config["enabled"] != false || !strings.Contains(string(properties), "nexus.scripts.allowCreation=false") || !strings.Contains(string(properties), "nexus.scripts.allowExecution=false") {
+		t.Errorf("config = %v, properties = %s", config, properties)
 	}
 }
