@@ -211,3 +211,14 @@ func TestNexusErrorsNeverCarryTheBody(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Vu sur la plateforme de référence : une limite de 1 Gio imposée par le namespace arrêtait Nexus.
+func TestNexusHasItsOwnMemoryLimit(t *testing.T) {
+	for _, sso := range []bool{false, true} {
+		resources, _ := nexusValuesWith(Request{Domain: "devzone.internal"}, sso)["resources"].(map[string]any)
+		limits, _ := resources["limits"].(map[string]any)
+		if limits["memory"] != "3Gi" {
+			t.Errorf("sso %v: resources = %v", sso, resources)
+		}
+	}
+}
