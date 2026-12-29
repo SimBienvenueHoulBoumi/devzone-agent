@@ -209,9 +209,15 @@ func roleMiddlewares(namespace, key string) []*unstructured.Unstructured {
 
 // accessMiddlewares : <name>-role (403 sans l'un des rôles, séparés par des virgules) et <name> (connecté puis rôle).
 func accessMiddlewares(namespace, name, roles string) []*unstructured.Unstructured {
+	return accessMiddlewaresVia(namespace, namespace, name, roles)
+}
+
+// accessMiddlewaresVia : les mêmes dans un autre namespace que celui d'oauth2-proxy (proxy). Le middleware sso-login
+// doit exister dans namespace.
+func accessMiddlewaresVia(proxy, namespace, name, roles string) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		ssoMiddleware(namespace, name+"-role", map[string]any{"forwardAuth": map[string]any{
-			"address": ssoAuthURL(namespace) + "oauth2/auth?allowed_groups=" + roles, "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
+			"address": ssoAuthURL(proxy) + "oauth2/auth?allowed_groups=" + roles, "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
 		}}),
 		ssoMiddleware(namespace, name, map[string]any{"chain": map[string]any{"middlewares": []any{
 			map[string]any{"name": "sso-login"}, map[string]any{"name": name + "-role"},

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -219,6 +220,39 @@ func TestNexusHasItsOwnMemoryLimit(t *testing.T) {
 		limits, _ := resources["limits"].(map[string]any)
 		if limits["memory"] != "3Gi" {
 			t.Errorf("sso %v: resources = %v", sso, resources)
+		}
+	}
+}
+
+// Vu sur la plateforme de référence : les pages de Nexus appellent /service/rest/v1, où un administrateur était anonyme.
+func TestTheNexusPagesKeepTheIdentityOnTheAPI(t *testing.T) {
+	req := Request{Domain: "example.org", SSONamespace: "traefik"}
+	objs := map[string]*unstructured.Unstructured{}
+	for _, o := range nexusBrowserRoute(req, "nexus,nexus-read") {
+		if o.GetNamespace() != nexusNamespace {
+			t.Errorf("%s in %s: an IngressRoute only reaches its own namespace", o.GetName(), o.GetNamespace())
+		}
+		objs[o.GetKind()+"/"+o.GetName()] = o
+	}
+	for _, name := range []string{"sso-login", nexusAccess + "-role"} {
+		address, _, _ := unstructured.NestedString(objs["Middleware/"+name].Object, "spec", "forwardAuth", "address")
+		if !strings.HasPrefix(address, "http://oauth2-proxy.traefik.svc.cluster.local/") {
+			t.Errorf("%s: address = %q", name, address)
+		}
+	}
+	routes, _, _ := unstructured.NestedSlice(objs["IngressRoute/nexus-browser"].Object, "spec", "routes")
+	route := routes[0].(map[string]any)
+	first, _ := route["middlewares"].([]any)[0].(map[string]any)
+	if first["name"] != nexusStrip {
+		t.Errorf("the identity header of the client is not removed first: %v", route["middlewares"])
+	}
+	cookie := regexp.MustCompile(nexusSessionCookie)
+	for value, want := range map[string]bool{
+		"_oauth2_proxy=x": true, "a=b; _oauth2_proxy_0=x; _oauth2_proxy_1=y": true,
+		"": false, "NXSESSIONID=x": false, "_oauth2_proxy_csrf=x": false, "x_oauth2_proxy=x": false,
+	} {
+		if cookie.MatchString(value) != want {
+			t.Errorf("cookie %q: want %v", value, want)
 		}
 	}
 }

@@ -80,6 +80,7 @@ func (in *Installer) nexusBehindSSO(ctx context.Context, req Request) error {
 		return err
 	}
 	objs := append(accessMiddlewares(req.ssoNS(), nexusAccess, keys), nexusRoutes(req)...)
+	objs = append(objs, nexusBrowserRoute(req, keys)...)
 	for _, o := range objs {
 		if err := in.applyCR(ctx, o); err != nil {
 			return fmt.Errorf("%s %s: %w", o.GetKind(), o.GetName(), err)
@@ -144,6 +145,33 @@ func nexusRoutes(req Request) []*unstructured.Unstructured {
 			"ingress":     []any{map[string]any{"from": []any{from(traefikNamespace), from(nexusNamespace), from("devzone-agent")}}},
 		}}),
 	}
+}
+
+// nexusSessionCookie : cookie de session d'oauth2-proxy, parfois découpé (_oauth2_proxy_0, _1) ; pas _oauth2_proxy_csrf.
+const nexusSessionCookie = `(^|; ?)_oauth2_proxy(_[0-9]+)?=`
+
+// nexusBrowserRoute : les pages de Nexus appellent aussi l'API et les dépôts réservés aux outils. Avec le cookie de
+// session de devzone, ces adresses passent par le SSO ; sans lui (npm, Maven, CI), nexus-api garde les comptes de Nexus.
+// Le cookie ne fait que choisir la route : oauth2-proxy le vérifie, et l'en-tête d'identité du client est effacé avant.
+// Middlewares créés ici : une IngressRoute ne peut pas désigner ceux d'un autre namespace.
+func nexusBrowserRoute(req Request, roles string) []*unstructured.Unstructured {
+	out := []*unstructured.Unstructured{ssoMiddleware(nexusNamespace, "sso-login", map[string]any{"forwardAuth": map[string]any{
+		"address": ssoAuthURL(req.ssoNS()), "trustForwardHeader": true, "authResponseHeaders": ssoHeaders(),
+	}})}
+	out = append(out, accessMiddlewaresVia(req.ssoNS(), nexusNamespace, nexusAccess, roles)...)
+	return append(out, nexusObject("traefik.io/v1alpha1", "IngressRoute", "nexus-browser", map[string]any{"spec": map[string]any{
+		"entryPoints": []any{"websecure"},
+		"routes": []any{map[string]any{
+			"kind": "Rule",
+			"match": fmt.Sprintf("Host(`%s`) && (PathPrefix(`/service/rest`) || PathPrefix(`/repository`)) && HeaderRegexp(`Cookie`, `%s`)",
+				req.Host("nexus"), nexusSessionCookie),
+			// Au-dessus des routes des Ingress, dont la priorité est la longueur de leur règle.
+			"priority":    int64(1000),
+			"middlewares": []any{map[string]any{"name": nexusStrip}, map[string]any{"name": nexusAccess}},
+			"services":    []any{map[string]any{"name": nexusService, "port": "http"}},
+		}},
+		"tls": map[string]any{"secretName": "nexus-tls"},
+	}}))
 }
 
 // nexusValues : valeurs sans SSO (rendu du catalogue).
