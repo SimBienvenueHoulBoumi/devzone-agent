@@ -20,11 +20,15 @@ const (
 // ErrNotInstalled : le module n'a pas d'Application (absent, ou installé hors devzone).
 var ErrNotInstalled = errors.New("module not installed")
 
-// standbyReplicas : modules qui peuvent être mis en veille, et l'endroit du nombre de répliques dans leurs valeurs.
+// respectIgnored : une synchronisation garde les champs qu'Argo CD ignore, donc les 0 réplique d'un service en veille.
+const respectIgnored = "RespectIgnoreDifferences=true"
+
+// standbyWorkloads : modules qui peuvent être mis en veille, avec le namespace et le StatefulSet à arrêter (une seule réplique).
 // Pourquoi cette liste : la plateforme fonctionne sans eux ; les autres modules la portent.
-var standbyReplicas = map[string][]string{
-	"gitlab": {"controllers", "gitlab", "replicas"},
-	"nexus":  {"replicas"},
+// Pourquoi pas les valeurs du chart : celui de Nexus fixe une réplique tant qu'il n'a pas de licence.
+var standbyWorkloads = map[string][2]string{
+	"gitlab": {gitlabNamespace, "devzone-gitlab"},
+	"nexus":  {nexusNamespace, nexusService},
 }
 
 // ParseStandby lit « module=gitlab;state=asleep » (ou « state=awake »).
@@ -37,13 +41,13 @@ func ParseStandby(params string) (Module, bool, error) {
 	if err != nil {
 		return Module{}, false, err
 	}
-	if standbyReplicas[m.Name] == nil {
+	if standbyWorkloads[m.Name][1] == "" {
 		return Module{}, false, fmt.Errorf("%w: %q cannot be put to sleep", ErrUnknownModule, m.Name)
 	}
 	return m, state == "asleep", nil
 }
 
-// Standby met un module en veille ou le réveille ; ses volumes restent. Argo CD arrête ou relance ensuite le service.
+// Standby met un module en veille ou le réveille ; ses volumes restent.
 // Refusé (ErrBusy) pendant une installation.
 func (in *Installer) Standby(ctx context.Context, m Module, asleep bool) error {
 	in.mu.Lock()
@@ -59,28 +63,71 @@ func (in *Installer) Standby(ctx context.Context, m Module, asleep bool) error {
 	if !found {
 		return ErrNotInstalled
 	}
-	obj, err := standbyApplication(m, asleep)
-	if err != nil {
+	if asleep {
+		// Avant l'arrêt : une Application plus ancienne n'a pas encore l'option.
+		if err := in.cluster.EnsureSyncOption(ctx, ApplicationName(m), respectIgnored); err != nil {
+			return err
+		}
+	}
+	apply := in.cluster.Apply
+	if c, ok := in.cluster.(managerApplier); ok {
+		apply = func(ctx context.Context, obj *unstructured.Unstructured) error {
+			return c.ApplyAs(ctx, StandbyFieldManager, obj)
+		}
+	}
+	if !asleep {
+		// Avant de rendre les champs : en cas d'échec, le service reste en veille et le réveil peut être redemandé.
+		if err := in.scale(ctx, m.Name, 1); err != nil {
+			return err
+		}
+	}
+	if err := apply(ctx, standbyApplication(m, asleep)); err != nil {
 		return err
 	}
-	if c, ok := in.cluster.(managerApplier); ok {
-		return c.ApplyAs(ctx, StandbyFieldManager, obj)
+	if asleep {
+		return in.scale(ctx, m.Name, 0)
 	}
-	return in.cluster.Apply(ctx, obj)
+	// Encore : keepAsleep a pu l'arrêter entre-temps, et Argo CD ne relance pas GitLab, dont le chart laisse le nombre vide.
+	return in.scale(ctx, m.Name, 1)
+}
+
+// scale arrête (0) ou relance (1) la charge d'un module ; absente, il n'y a rien à faire.
+func (in *Installer) scale(ctx context.Context, module string, replicas int64) error {
+	w := standbyWorkloads[module]
+	return in.cluster.ScaleStatefulSet(ctx, w[0], w[1], replicas)
+}
+
+// keepAsleep arrête de nouveau les services en veille qui ont été relancés.
+// Pourquoi : une synchronisation déjà commencée au moment de la mise en veille remet une réplique.
+func (in *Installer) keepAsleep(ctx context.Context) error {
+	var errs []error
+	for module := range standbyWorkloads {
+		asleep, err := in.asleep(ctx, module)
+		if err == nil && asleep {
+			err = in.scale(ctx, module, 0)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s standby: %w", module, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // standbyApplication : champs de la veille seulement. Au réveil, aucun : le serveur retire ceux posés avant.
-func standbyApplication(m Module, asleep bool) (*unstructured.Unstructured, error) {
+func standbyApplication(m Module, asleep bool) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 		"metadata": map[string]any{"name": ApplicationName(m), "namespace": ArgoNamespace},
 	}}
 	if !asleep {
-		return obj, nil
+		return obj
 	}
 	obj.SetAnnotations(map[string]string{AsleepAnnotation: "true"})
-	path := append([]string{"spec", "source", "helm", "valuesObject"}, standbyReplicas[m.Name]...)
-	return obj, unstructured.SetNestedField(obj.Object, int64(0), path...)
+	w := standbyWorkloads[m.Name]
+	obj.Object["spec"] = map[string]any{"ignoreDifferences": []any{map[string]any{
+		"group": "apps", "kind": "StatefulSet", "namespace": w[0], "name": w[1], "jsonPointers": []any{"/spec/replicas"},
+	}}}
+	return obj
 }
 
 // asleep indique si le module est en veille ; absent, il ne l'est pas.

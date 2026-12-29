@@ -58,13 +58,13 @@ func (in *Installer) KeepAccess(ctx context.Context, allowed func(context.Contex
 	}
 }
 
-// SyncAccess protège Nexus, puis applique une fois les rôles de la plateforme aux services installés.
+// SyncAccess garde arrêtés les services en veille, protège Nexus, puis applique une fois les rôles de la plateforme aux services installés.
 func (in *Installer) SyncAccess(ctx context.Context) error {
 	var hardening error
 	if err := in.hardenNexus(ctx); err != nil {
 		hardening = fmt.Errorf("nexus: %w", err)
 	}
-	return errors.Join(hardening, in.syncRoles(ctx))
+	return errors.Join(in.keepAsleep(ctx), hardening, in.syncRoles(ctx))
 }
 
 // syncRoles règle les accès des services placés derrière le SSO ; rien sans lui.

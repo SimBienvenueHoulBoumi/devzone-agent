@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,8 @@ type recorder struct {
 	ingress            map[string]string
 	// asleep: installed Applications, true for the sleeping ones.
 	asleep map[string]bool
+	// syncOptions and stopped: what the standby asked for.
+	syncOptions, scaled []string
 	// noCertificates: cert-manager never issues what is requested.
 	noCertificates bool
 }
@@ -101,6 +104,16 @@ func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool
 	defer r.mu.Unlock()
 	asleep, found := r.asleep[name]
 	return asleep, found, nil
+}
+
+func (r *recorder) EnsureSyncOption(_ context.Context, name, option string) error {
+	r.syncOptions = append(r.syncOptions, name+" "+option)
+	return nil
+}
+
+func (r *recorder) ScaleStatefulSet(_ context.Context, namespace, name string, replicas int64) error {
+	r.scaled = append(r.scaled, fmt.Sprintf("%s/%s=%d", namespace, name, replicas))
+	return nil
 }
 
 func (r *recorder) DeleteApplication(_ context.Context, name string) error {
