@@ -96,11 +96,13 @@ func TestInternalIngressIsKeptForLaterRequests(t *testing.T) {
 	if _, err := in.resolveAdoption(context.Background(), owner); err != nil {
 		t.Fatal(err)
 	}
-	rec.configMaps = map[string]map[string]string{adoptionKey: {adoptionSSO: "sso", adoptionIngress: "true"}}
+	local := map[string]map[string]string{adoptionKey: {adoptionSSO: "sso", adoptionIngress: "true"}}
 	signed, _ := ParseRequest("modules=traefik;domain=example.org")
 	for name, want := range map[string]bool{"signed request on a local platform": true, "elsewhere": false} {
-		if !want {
-			rec.configMaps = nil
+		// Each case sets its own state: the order of a map is random.
+		rec.configMaps = nil
+		if want {
+			rec.configMaps = local
 		}
 		got, err := in.resolveAdoption(context.Background(), signed)
 		if err != nil {
