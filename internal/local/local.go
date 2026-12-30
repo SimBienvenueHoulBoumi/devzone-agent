@@ -272,7 +272,11 @@ func (p *Platform) Up(ctx context.Context) error {
 	}
 	if !state.Installed {
 		if err := p.Install(ctx, p.kubeconfig(), p.Name, p.Modules); err != nil {
-			return fmt.Errorf("%w\nNothing is lost: run devzonectl up again to resume", err)
+			resume := p.command("up")
+			if len(p.Modules) > 0 {
+				resume += " --modules " + strings.Join(p.Modules, ",")
+			}
+			return fmt.Errorf("%w\nNothing is lost, resume with: %s", err, resume)
 		}
 		state.Installed, state.Modules = true, p.Modules
 		if err := p.save(state); err != nil {
@@ -312,11 +316,27 @@ func (p *Platform) consent() error {
 		p.say("  • with your administrator password: devzone names in /etc/hosts, its certificate authority trusted by")
 		p.say("    this machine, and a relay on ports 80 and 443, reachable from this machine only")
 	}
-	p.say("Allow up to 30 minutes. devzonectl delete removes all of it.")
+	p.say("Allow up to 30 minutes. To remove all of it: %s", p.command("delete"))
 	if p.Yes || p.confirm("Continue? [y/N] ", "y", "yes") {
 		return nil
 	}
 	return errors.New("not confirmed: nothing was changed")
+}
+
+// command : la commande à montrer à l'utilisateur, avec les options sans lesquelles elle viserait une autre
+// plateforme (nom) ou serait refusée (domaine).
+func (p *Platform) command(verb string) string {
+	c := "devzonectl " + verb
+	if p.Name != DefaultName {
+		c += " --name " + p.Name
+	}
+	if verb == "up" && p.Domain != DefaultDomain {
+		c += " --domain " + p.Domain
+	}
+	if !p.MachineAccess && (verb == "up" || verb == "delete") {
+		c += " --no-machine-access"
+	}
+	return c
 }
 
 func (p *Platform) welcome() {
@@ -326,8 +346,8 @@ func (p *Platform) welcome() {
 	}
 	p.say("\n✔ devzone is ready: https://%s", p.Domain)
 	p.say("  account:  admin@devzone.zitadel.%s", p.Domain)
-	p.say("  password: devzonectl password")
-	p.say("  after a restart of this machine: devzonectl up")
+	p.say("  password: %s", p.command("password"))
+	p.say("  after a restart of this machine: %s", p.command("up"))
 }
 
 // Password affiche le mot de passe du premier compte, à la demande expresse de l'utilisateur.
@@ -341,7 +361,7 @@ func (p *Platform) Password(ctx context.Context) error {
 	}
 	pw, err := c.Password(ctx)
 	if err != nil {
-		return fmt.Errorf("%w (is devzone running? devzonectl up)", err)
+		return fmt.Errorf("%w (is devzone running? %s)", err, p.command("up"))
 	}
 	p.say("%s", pw)
 	return nil
@@ -379,7 +399,7 @@ func (p *Platform) Stop(ctx context.Context) error {
 	if err := p.minikube(ctx, "stop", "-p", p.Name); err != nil {
 		return fmt.Errorf("minikube stop: %w", err)
 	}
-	p.say("✔ devzone is stopped, nothing was deleted; start it again with devzonectl up")
+	p.say("✔ devzone is stopped, nothing was deleted; start it again with: %s", p.command("up"))
 	return nil
 }
 

@@ -89,7 +89,7 @@ func (p *Platform) startCluster(ctx context.Context, installed bool) (Cluster, e
 			return nil, fmt.Errorf("minikube update-context: %w", err)
 		}
 	case s.Host == "Running" && installed:
-		return nil, fmt.Errorf("the cluster runs but answers badly (kubelet %s, API %s). Wait a minute and try again; otherwise devzonectl stop, then devzonectl up", s.Kubelet, s.APIServer)
+		return nil, fmt.Errorf("the cluster runs but answers badly (kubelet %s, API %s). Wait a minute and try again; otherwise %s, then %s", s.Kubelet, s.APIServer, p.command("stop"), p.command("up"))
 	default:
 		if installed {
 			if restore, err = p.guardDisk(ctx); err != nil {
@@ -97,6 +97,8 @@ func (p *Platform) startCluster(ctx context.Context, installed bool) (Cluster, e
 			}
 		}
 		p.say("… starting the cluster")
+		// Pas de filtre : minikube ne montre ses téléchargements que sur un vrai terminal, un tube les ferait disparaître.
+		p.say("  (minikube may mention the QEMU network or the kubectl version: nothing to do)")
 		if err := p.minikube(ctx, p.startArgs()...); err != nil {
 			return nil, fmt.Errorf("minikube start: %w", err)
 		}

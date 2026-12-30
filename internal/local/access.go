@@ -86,7 +86,7 @@ func (p *Platform) openAccess(ctx context.Context, c Cluster) error {
 		p.say("… your administrator password sets up the names, the certificate and ports 80 and 443 (sudo asks for it)")
 		if err := p.Exec.Run(ctx, nil, "sudo", p.Self, "machine", "apply", "--domain", p.Domain, "--ca", p.caFile(),
 			"--http-port", strconv.Itoa(p.HTTPPort), "--https-port", strconv.Itoa(p.HTTPSPort)); err != nil {
-			return fmt.Errorf("machine settings: %w\nThe platform is installed: run devzonectl up again to finish", err)
+			return fmt.Errorf("machine settings: %w\nThe platform is installed: finish with: %s", err, p.command("up"))
 		}
 		p.trustBrowsers(ctx)
 		if err := p.wait(ctx, forwardWait, "the relay of port 443", answer(443)); err != nil {
