@@ -70,8 +70,12 @@ func TestANewAuthorityReplacesTheOldOne(t *testing.T) {
 		t.Error("the same authority was removed")
 	}
 	apply(authority(t, true))
-	if b.exec.ran("security delete-certificate -t -Z "+sha1Of(b.cluster.ca)) != 1 {
+	if b.exec.ran("security delete-certificate -Z "+sha1Of(b.cluster.ca)) != 1 {
 		t.Errorf("calls %v", b.exec.calls)
+	}
+	// Why: on macOS these wait for a window, even for root; devzonectl delete stayed blocked.
+	if b.exec.ran("security remove-trusted-cert") != 0 || b.exec.ran("security delete-certificate -t") != 0 {
+		t.Errorf("a command that opens a window ran: %v", b.exec.calls)
 	}
 }
 

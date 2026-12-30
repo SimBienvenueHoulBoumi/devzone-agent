@@ -252,7 +252,10 @@ var trustStores = []struct {
 	{"/etc/ca-certificates/trust-source/anchors", []string{"update-ca-trust"}},
 }
 
-const trustedName = "devzone-local-ca.crt"
+const (
+	trustedName = "devzone-local-ca.crt"
+	untrustWait = 2 * time.Minute
+)
 
 func (m Machine) trust(ctx context.Context) error {
 	if m.OS == "darwin" {
@@ -296,7 +299,12 @@ func (m Machine) untrust(ctx context.Context, ca []byte) error {
 		if !strings.Contains(found, sum) {
 			return nil
 		}
-		_, err := m.Exec.Output(ctx, nil, "security", "delete-certificate", "-t", "-Z", sum, keychain)
+		// Le certificat seulement. Retirer aussi son réglage de confiance (remove-trusted-cert, delete-certificate -t)
+		// ouvre une fenêtre, même pour root, et bloque une session à distance. Ce reste est sans effet : le certificat
+		// n'est plus là et sa clé disparaît avec la plateforme. Le délai évite tout autre blocage.
+		ctx, cancel := context.WithTimeout(ctx, untrustWait)
+		defer cancel()
+		_, err := m.Exec.Output(ctx, nil, "security", "delete-certificate", "-Z", sum, keychain)
 		return err
 	}
 	for _, s := range trustStores {
