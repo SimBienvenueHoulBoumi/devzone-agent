@@ -445,3 +445,25 @@ func TestInvalidChoicesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// Why: the printed commands left out the options; after a restart, the advised up was refused for another domain.
+func TestPrintedCommandsTargetThisPlatform(t *testing.T) {
+	custom := Platform{Name: "lab", Domain: "lab.test", MachineAccess: true}
+	noAccess := custom
+	noAccess.MachineAccess = false
+	for _, c := range []struct {
+		p          Platform
+		verb, want string
+	}{
+		{Platform{Name: DefaultName, Domain: DefaultDomain, MachineAccess: true}, "up", "devzonectl up"},
+		{custom, "up", "devzonectl up --name lab --domain lab.test"},
+		{custom, "password", "devzonectl password --name lab"},
+		{noAccess, "up", "devzonectl up --name lab --domain lab.test --no-machine-access"},
+		{noAccess, "delete", "devzonectl delete --name lab --no-machine-access"},
+		{noAccess, "stop", "devzonectl stop --name lab"},
+	} {
+		if got := c.p.command(c.verb); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+}
