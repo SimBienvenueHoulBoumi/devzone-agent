@@ -34,7 +34,7 @@ var version = "dev"
 const usage = `usage:
   devzonectl up [--modules <gitlab,nexus,monitoring>] [--memory <GB>] [--yes]
                                                     install devzone on this machine, or start it again
-                [--domain <domain>] [--name <name>] [--no-machine-access]
+                [--domain <domain>] [--name <name>] [--no-machine-access] [--no-update-check]
   devzonectl stop                                   stop it, nothing is deleted
   devzonectl password                               password of the first account
   devzonectl delete                                 delete it with all its data
@@ -54,6 +54,7 @@ on an existing Kubernetes cluster:
                              [--zitadel-service <name>]                         Service of a Zitadel installed outside devzone
                              [--registry <host[:port]/path>]                    install from the offline bundle pushed there
                              [--modules <a,b>]                                  catalog modules installed with the base
+                             [--no-update-check]                                do not look for new versions on GitHub once a day
                              [--local-cluster <name> [--local-environment <dev|recette|prod>]]
                                                                                 the console registers its own cluster
   devzonectl bundle create --output <file.tar> [--modules <a,b>] [--agent-version <vX.Y.Z>] [--plan]
@@ -524,6 +525,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 	modules := fs.String("modules", "", "")
 	localCluster := fs.String("local-cluster", "", "")
 	localEnv := fs.String("local-environment", "dev", "")
+	noUpdateCheck := fs.Bool("no-update-check", false, "")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
@@ -558,7 +560,7 @@ func runConsoleInstall(ctx context.Context, args []string, out io.Writer) error 
 			opts.Extra = append(opts.Extra, m)
 		}
 	}
-	opts.LocalCluster, opts.LocalEnvironment = *localCluster, *localEnv
+	opts.LocalCluster, opts.LocalEnvironment, opts.NoUpdateCheck = *localCluster, *localEnv, *noUpdateCheck
 	if err := opts.Validate(); err != nil {
 		return err
 	}

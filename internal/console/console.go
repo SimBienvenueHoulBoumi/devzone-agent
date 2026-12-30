@@ -90,6 +90,8 @@ type Options struct {
 	// cluster ; vide, la console attend un enregistrement depuis l'onboarding.
 	LocalCluster     string
 	LocalEnvironment string
+	// NoUpdateCheck : la console ne cherche pas les versions publiées (une lecture par jour sur GitHub).
+	NoUpdateCheck bool
 }
 
 // Defaults : options d'une installation sur domain, avec les images épinglées dans versions.yaml.

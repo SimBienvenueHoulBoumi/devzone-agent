@@ -57,6 +57,8 @@ type Cluster interface {
 	NamespaceExists(ctx context.Context, name string) (bool, error)
 	// EnsureDNS fait pointer le domaine et ses sous-domaines vers Traefik à l'intérieur du cluster.
 	EnsureDNS(ctx context.Context, domain string) error
+	// Announce dépose les versions disponibles ; la console les propose, l'administrateur décide.
+	Announce(ctx context.Context, release map[string]string) error
 	CA(ctx context.Context) ([]byte, error)
 	Password(ctx context.Context) (string, error)
 }
@@ -72,6 +74,10 @@ type Platform struct {
 	MemoryGB int
 	// Yes : accord donné d'avance.
 	Yes bool
+	// NoUpdateCheck : la console installée ne cherche pas les nouvelles versions.
+	NoUpdateCheck bool
+	// Release : versions connues de ce devzonectl, annoncées à une console déjà installée ; nil, rien à annoncer.
+	Release map[string]string
 
 	OS, Home string
 	UID      int
@@ -276,11 +282,19 @@ func (p *Platform) Up(ctx context.Context) error {
 			if len(p.Modules) > 0 {
 				resume += " --modules " + strings.Join(p.Modules, ",")
 			}
+			if p.NoUpdateCheck {
+				resume += " --no-update-check"
+			}
 			return fmt.Errorf("%w\nNothing is lost, resume with: %s", err, resume)
 		}
 		state.Installed, state.Modules = true, p.Modules
 		if err := p.save(state); err != nil {
 			return err
+		}
+	} else if p.Release != nil {
+		// Une console installée avant la recherche quotidienne n'apprendrait jamais autrement qu'une version existe.
+		if err := cluster.Announce(ctx, p.Release); err != nil {
+			p.say("⚠ new versions not announced to the console: %v", err)
 		}
 	}
 	if err := p.openAccess(ctx, cluster); err != nil {
@@ -316,6 +330,9 @@ func (p *Platform) consent() error {
 		p.say("  • with your administrator password: devzone names in /etc/hosts, its certificate authority trusted by")
 		p.say("    this machine, and a relay on ports 80 and 443, reachable from this machine only")
 	}
+	if !p.NoUpdateCheck {
+		p.say("The console reads the list of new versions on GitHub once a day (--no-update-check to disable).")
+	}
 	p.say("Allow up to 30 minutes. To remove all of it: %s", p.command("delete"))
 	if p.Yes || p.confirm("Continue? [y/N] ", "y", "yes") {
 		return nil
@@ -347,6 +364,7 @@ func (p *Platform) welcome() {
 	p.say("\n✔ devzone is ready: https://%s", p.Domain)
 	p.say("  account:  admin@devzone.zitadel.%s", p.Domain)
 	p.say("  password: %s", p.command("password"))
+	p.say("  updates:  announced in the console, installed when you decide")
 	p.say("  after a restart of this machine: %s", p.command("up"))
 }
 

@@ -49,3 +49,21 @@ func TestALocalConsoleKeepsTraefikInternal(t *testing.T) {
 		t.Error("internal ingress not passed to the installation")
 	}
 }
+
+// Why: every console reads this file; a missing key or a development version would announce nothing, or worse.
+func TestVersionsFileOfARelease(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "dev"
+	if err := runMachine(t.Context(), []string{"versions"}, io.Discard); err == nil {
+		t.Error("versions of a development build published")
+	}
+	version = "v1.2.3"
+	var out strings.Builder
+	if err := runMachine(t.Context(), []string{"versions"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, `{"agent":"v1.2.3","sentinel":"v`) || !strings.Contains(got, `,"web":"v`) {
+		t.Errorf("%s", got)
+	}
+}
