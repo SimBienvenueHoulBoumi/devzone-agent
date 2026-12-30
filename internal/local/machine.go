@@ -299,14 +299,11 @@ func (m Machine) untrust(ctx context.Context, ca []byte) error {
 		if !strings.Contains(found, sum) {
 			return nil
 		}
-		// Un délai : macOS peut ouvrir une fenêtre de confirmation, que personne ne voit dans une session à distance.
+		// Le certificat seulement. Retirer aussi son réglage de confiance (remove-trusted-cert, delete-certificate -t)
+		// ouvre une fenêtre, même pour root, et bloque une session à distance. Ce reste est sans effet : le certificat
+		// n'est plus là et sa clé disparaît avec la plateforme. Le délai évite tout autre blocage.
 		ctx, cancel := context.WithTimeout(ctx, untrustWait)
 		defer cancel()
-		// La confiance d'abord (réglages de l'administrateur, -d) : en cas d'échec, le certificat reste trouvable et une
-		// relance reprend (déjà retirée : « could not be found »). Jamais delete-certificate -t : il vise les réglages de l'utilisateur et attend une fenêtre.
-		if _, err := m.Exec.Output(ctx, nil, "security", "remove-trusted-cert", "-d", m.savedCA()); err != nil && !strings.Contains(err.Error(), "could not be found") {
-			return fmt.Errorf("remove the trust in the certificate: %w", err)
-		}
 		_, err := m.Exec.Output(ctx, nil, "security", "delete-certificate", "-Z", sum, keychain)
 		return err
 	}
