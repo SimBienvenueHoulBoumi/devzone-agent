@@ -76,9 +76,21 @@ type Request struct {
 	// d'une installation adoptée ; réglés par devzonectl, relus dans le cluster ensuite (adoption.go), jamais lus
 	// dans une instruction signée.
 	SSONamespace, ZitadelService string
+	// InternalIngress : Traefik en ClusterIP, sans répartiteur de charge (machine locale) ; réglé par devzonectl, relu
+	// dans le cluster ensuite (adoption.go), jamais lu dans une instruction signée.
+	InternalIngress bool
 	// Registry : registre de l'organisation où le paquet hors ligne est chargé ; vide, sources publiques.
 	// Choisi par le propriétaire du cluster (devzonectl), jamais par une instruction signée.
 	Registry string
+}
+
+// traefikValues : sur une machine locale, aucun répartiteur de charge ne donne d'adresse à Traefik. Son Service
+// resterait en attente et Argo CD ne le verrait jamais sain ; l'accès passe par une redirection de port.
+func traefikValues(req Request) map[string]any {
+	if !req.InternalIngress {
+		return nil
+	}
+	return map[string]any{"service": map[string]any{"spec": map[string]any{"type": "ClusterIP"}}}
 }
 
 // TLSIssuer : ClusterIssuer des certificats des modules ; vide sans émetteur (certificat par défaut de Traefik).
@@ -118,6 +130,7 @@ var catalog = []Module{
 		// Pourquoi : le chart nomme sinon sa classe d'après la release (devzone-traefik), que les Ingress des
 		// modules, en classe traefik, ne désignent pas.
 		Values: map[string]any{"ingressClass": map[string]any{"enabled": true, "isDefaultClass": true, "name": IngressClass}},
+		values: traefikValues,
 	},
 	{
 		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: pinned("cert-manager"),

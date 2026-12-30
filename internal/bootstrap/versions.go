@@ -19,6 +19,7 @@ type pinnedVersions struct {
 	Modules map[string]string `json:"modules"`
 	Console map[string]string `json:"console"`
 	Images  map[string]string `json:"images"`
+	Local   map[string]string `json:"local"`
 }
 
 var versions = mustVersions(versionsFile)
@@ -46,6 +47,16 @@ func ConsoleVersion(component string) string {
 	v, ok := versions.Console[component]
 	if !ok || v == "" {
 		panic("versions.yaml: no version for console component " + component)
+	}
+	return v
+}
+
+// LocalVersion renvoie la version épinglée d'un outil de la plateforme locale (kubernetes, minikube) ;
+// une absence est une erreur de construction (testée).
+func LocalVersion(tool string) string {
+	v, ok := versions.Local[tool]
+	if !ok || v == "" {
+		panic("versions.yaml: no version for local tool " + tool)
 	}
 	return v
 }

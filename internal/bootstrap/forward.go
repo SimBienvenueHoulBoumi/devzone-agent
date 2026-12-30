@@ -81,53 +81,76 @@ func (f *serviceForward) close() {
 
 // forwardService ouvre 127.0.0.1:<libre> vers le port cible d'un pod prêt du Service ; stop la ferme.
 func forwardService(ctx context.Context, cfg *rest.Config, namespace, service string, port int) (string, chan struct{}, error) {
-	cs, err := kubernetes.NewForConfig(cfg)
+	ports, stop, _, err := forwardPorts(ctx, cfg, namespace, service, map[int]int{0: port})
 	if err != nil {
 		return "", nil, err
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), stop, nil
+}
+
+// ForwardPorts ouvre des ports choisis de 127.0.0.1 (clé) vers des ports du Service (valeur) ; stop les ferme, lost
+// se remplit quand la redirection s'arrête (pod remplacé, cluster arrêté).
+func ForwardPorts(ctx context.Context, cfg *rest.Config, namespace, service string, ports map[int]int) (stop func(), lost <-chan error, err error) {
+	_, ch, lost, err := forwardPorts(ctx, cfg, namespace, service, ports)
+	if err != nil {
+		return nil, nil, err
+	}
+	return func() { close(ch) }, lost, nil
+}
+
+// forwardPorts : un seul pod prêt porte tous les ports ; une clé 0 laisse le système choisir le port local.
+func forwardPorts(ctx context.Context, cfg *rest.Config, namespace, service string, ports map[int]int) ([]portforward.ForwardedPort, chan struct{}, <-chan error, error) {
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	svc, err := cs.CoreV1().Services(namespace).Get(ctx, service, metav1.GetOptions{})
 	if err != nil {
-		return "", nil, err
+		return nil, nil, nil, err
 	}
 	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()})
 	if err != nil {
-		return "", nil, err
+		return nil, nil, nil, err
 	}
 	pod, err := readyPod(pods.Items)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, nil, err
 	}
-	target, err := targetPort(svc, pod, port)
-	if err != nil {
-		return "", nil, err
+	var pairs []string
+	for local, port := range ports {
+		target, err := targetPort(svc, pod, port)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		pairs = append(pairs, strconv.Itoa(local)+":"+strconv.Itoa(target))
 	}
 	transport, upgrader, err := spdy.RoundTripperFor(cfg)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, nil, err
 	}
 	url := cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod.Name).SubResource("portforward").URL()
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
 	stop, ready := make(chan struct{}), make(chan struct{})
-	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + strconv.Itoa(target)}, stop, ready, io.Discard, io.Discard)
+	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, pairs, stop, ready, io.Discard, io.Discard)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, nil, err
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- fw.ForwardPorts() }()
 	select {
 	case <-ready:
 	case err := <-failed:
-		return "", nil, err
+		return nil, nil, nil, err
 	case <-ctx.Done():
 		close(stop)
-		return "", nil, ctx.Err()
+		return nil, nil, nil, ctx.Err()
 	}
-	ports, err := fw.GetPorts()
-	if err != nil || len(ports) == 0 {
+	open, err := fw.GetPorts()
+	if err != nil || len(open) == 0 {
 		close(stop)
-		return "", nil, errors.New("no local port")
+		return nil, nil, nil, errors.New("no local port")
 	}
-	return "http://127.0.0.1:" + strconv.Itoa(int(ports[0].Local)), stop, nil
+	return open, stop, failed, nil
 }
 
 // errServiceNotReady : erreur d'attente du service visé.
