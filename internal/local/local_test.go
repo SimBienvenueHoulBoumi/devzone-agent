@@ -220,7 +220,8 @@ func TestUpInstallsThenChangesNothingTheSecondTime(t *testing.T) {
 func TestUpResumesAnInterruptedInstallation(t *testing.T) {
 	b := newBench(t, "linux")
 	b.installEr = errors.New("network down")
-	if err := b.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "run devzonectl up again") {
+	b.Modules = []string{"gitlab", "nexus"}
+	if err := b.Up(t.Context()); err == nil || !strings.Contains(err.Error(), "resume with: devzonectl up"+resumeModules(b.Modules)) {
 		t.Fatalf("err = %v", err)
 	}
 	b.installEr = nil
@@ -444,4 +445,33 @@ func TestInvalidChoicesAreRefused(t *testing.T) {
 			t.Errorf("%s accepted: %v", name, b.exec.calls)
 		}
 	}
+}
+
+// Why: the printed commands left out the options; after a restart, the advised up was refused for another domain.
+func TestPrintedCommandsTargetThisPlatform(t *testing.T) {
+	custom := Platform{Name: "lab", Domain: "lab.test", MachineAccess: true}
+	noAccess := custom
+	noAccess.MachineAccess = false
+	for _, c := range []struct {
+		p          Platform
+		verb, want string
+	}{
+		{Platform{Name: DefaultName, Domain: DefaultDomain, MachineAccess: true}, "up", "devzonectl up"},
+		{custom, "up", "devzonectl up --name lab --domain lab.test"},
+		{custom, "password", "devzonectl password --name lab"},
+		{noAccess, "up", "devzonectl up --name lab --domain lab.test --no-machine-access"},
+		{noAccess, "delete", "devzonectl delete --name lab --no-machine-access"},
+		{noAccess, "stop", "devzonectl stop --name lab"},
+	} {
+		if got := c.p.command(c.verb); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+}
+
+func resumeModules(modules []string) string {
+	if len(modules) == 0 {
+		return ""
+	}
+	return " --modules " + strings.Join(modules, ",")
 }
