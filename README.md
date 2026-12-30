@@ -196,6 +196,9 @@ devzonectl up --modules gitlab,nexus
   `sudo`, `machine apply` pose les noms dans un bloc de `/etc/hosts`, fait approuver l'autorité de la plateforme et installe
   un relais des ports 80 et 443, joignable de cette machine seulement. Le relais utilise une copie du programme qui
   appartient à root et ne lit aucun fichier de l'utilisateur. `--no-machine-access` s'en passe.
+- **Noms dans le cluster** : CoreDNS renvoie le domaine et ses sous-domaines vers Traefik (règle remise à chaque `up`) ;
+  sans elle, l'agent et les services ne trouveraient pas la console, connue du seul `/etc/hosts` de la machine.
+- **« Prêt » veut dire prêt** : `up` ne l'annonce que lorsque la console et la page de connexion répondent sans erreur.
 - **Redémarrage** : sous macOS, le disque est cloné avant ; si le cluster revenait vide, la copie reprend sa place.
 - Windows n'est pas pris en charge.
 
