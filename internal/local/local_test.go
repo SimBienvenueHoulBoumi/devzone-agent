@@ -17,6 +17,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 )
 
 // fakeExec records every program and answers like the machine would.
@@ -95,13 +100,18 @@ type fakeCluster struct {
 	ca    []byte
 	empty bool // the cluster lost its content
 	dns   int
+	known map[string]string
 }
 
 func (c *fakeCluster) NodeReady(context.Context) (bool, error) { return true, nil }
 func (c *fakeCluster) NamespaceExists(context.Context, string) (bool, error) {
 	return !c.empty, nil
 }
-func (c *fakeCluster) EnsureDNS(context.Context, string) error  { c.dns++; return nil }
+func (c *fakeCluster) EnsureDNS(context.Context, string) error { c.dns++; return nil }
+func (c *fakeCluster) Announce(_ context.Context, r map[string]string) error {
+	c.known = r
+	return nil
+}
 func (c *fakeCluster) CA(context.Context) ([]byte, error)       { return c.ca, nil }
 func (c *fakeCluster) Password(context.Context) (string, error) { return "secret", nil }
 
@@ -474,4 +484,29 @@ func resumeModules(modules []string) string {
 		return ""
 	}
 	return " --modules " + strings.Join(modules, ",")
+}
+
+// Why: a console installed before the daily check never learns that a version exists; up tells it, and changes nothing else.
+func TestUpAnnouncesItsVersionsToAnInstalledConsole(t *testing.T) {
+	b := newBench(t, "darwin")
+	b.Release = map[string]string{"agent": "v1.2.3"}
+	if err := b.Up(t.Context()); err != nil || b.cluster.known != nil {
+		t.Fatalf("a new console needs no announcement: %v, %v", b.cluster.known, err)
+	}
+	if err := b.Up(t.Context()); err != nil || b.cluster.known["agent"] != "v1.2.3" || b.installed != 1 {
+		t.Errorf("announced %v, installed %d, %v", b.cluster.known, b.installed, err)
+	}
+}
+
+func TestAnnounceCreatesThenReplaces(t *testing.T) {
+	k := Kube{cs: fake.NewClientset()}
+	for _, v := range []string{"v1.0.0", "v1.1.0"} {
+		if err := k.Announce(t.Context(), bootstrap.Release(v)); err != nil {
+			t.Fatal(err)
+		}
+		cm, err := k.cs.CoreV1().ConfigMaps(ConsoleNamespace).Get(t.Context(), bootstrap.ReleaseConfigMap, metav1.GetOptions{})
+		if err != nil || cm.Data["agent"] != v || cm.Data["sentinel"] == "" || cm.Data["web"] == "" {
+			t.Errorf("%v, %v", cm.Data, err)
+		}
+	}
 }

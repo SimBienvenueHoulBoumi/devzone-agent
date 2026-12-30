@@ -387,6 +387,13 @@ func TestTheConsoleRegistersItsOwnClusterOnlyWhenAsked(t *testing.T) {
 		return ""
 	}
 	o := Defaults("devzone.internal")
+	if strings.Contains(env(o), "UPDATE_CHECK_URL") {
+		t.Error("the search for new versions is disabled by default")
+	}
+	o.NoUpdateCheck = true
+	if got := env(o); !strings.Contains(got, `"UPDATE_CHECK_URL","value":"off"`) {
+		t.Errorf("--no-update-check ignored: %s", got)
+	}
 	if strings.Contains(env(o), "LOCAL_CLUSTER_NAME") {
 		t.Error("local registration enabled without --local-cluster")
 	}

@@ -192,6 +192,9 @@ devzonectl up --modules gitlab,nexus
   (`devzonectl.json`) ; sans elle, chaque commande refuse (cas du poste installé par infra-ansible).
 - **Une console installée n'est pas réinstallée** : relancer `up` ne la fait jamais reculer de version ; elle se met à
   jour depuis Configuration → Mises à jour.
+- **Nouvelles versions** : chaque release porte `devzone-release.json`, les versions de l'agent et de la console éprouvées
+  ensemble ; la console le lit une fois par jour et affiche un bandeau (`--no-update-check` désactive cette lecture).
+  Relancer `up` avec un `devzonectl` plus récent les annonce aussi, pour une console trop ancienne pour les chercher.
 - **Accès** : un service de la session transfère `127.0.0.1:28080` et `28443` vers Traefik et se répare seul. Avec
   `sudo`, `machine apply` pose les noms dans un bloc de `/etc/hosts`, fait approuver l'autorité de la plateforme et installe
   un relais des ports 80 et 443, joignable de cette machine seulement. Le relais utilise une copie du programme qui

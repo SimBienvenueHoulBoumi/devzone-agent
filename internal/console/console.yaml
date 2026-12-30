@@ -189,6 +189,10 @@ spec:
             - name: LOCAL_REGISTRATION_SECRET
               value: sentinel-local-registration
 {{- end }}
+{{- if .NoUpdateCheck }}
+            - name: UPDATE_CHECK_URL
+              value: "off"
+{{- end }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
