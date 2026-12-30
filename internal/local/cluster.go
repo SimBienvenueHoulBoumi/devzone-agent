@@ -245,6 +245,17 @@ func (k Kube) EnsureDNS(ctx context.Context, domain string) error {
 	})
 }
 
+// Announce : voir Cluster.
+func (k Kube) Announce(ctx context.Context, release map[string]string) error {
+	maps := k.cs.CoreV1().ConfigMaps(ConsoleNamespace)
+	want := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: bootstrap.ReleaseConfigMap, Namespace: ConsoleNamespace}, Data: release}
+	_, err := maps.Update(ctx, want, metav1.UpdateOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = maps.Create(ctx, want, metav1.CreateOptions{})
+	}
+	return err
+}
+
 var readyLine = regexp.MustCompile(`(?m)^[ \t]*ready[ \t]*\n`)
 
 // corefileWith ajoute la règle de domain à la configuration de CoreDNS, une seule fois. Le nom est ancré à la fin :

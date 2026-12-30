@@ -67,3 +67,18 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 \
             || gh release create "$TAG" --verify-tag --title "$TAG" --notes "devzone-agent $TAG"
           gh release upload "$TAG" dist/* --clobber
+
+      # Consoles read this file on the latest release: it comes last, once the image it announces can be downloaded.
+      - name: Announce the versions
+        run: |
+          image="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')/agent"
+          for _ in $(seq 60); do
+            token="$(curl -fsS "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)"
+            curl -fsS -o /dev/null -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.index.v1+json" \
+              "https://ghcr.io/v2/$image/manifests/$TAG" && found=1 && break
+            sleep 15
+          done
+          [ "${found:-}" = 1 ] || { echo "::error::image $image:$TAG not published"; exit 1; }
+          go run -ldflags "-X main.version=$TAG" ./cmd/devzonectl machine versions > devzone-release.json
+          jq -e '[.agent, .sentinel, .web] | all(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' devzone-release.json
+          gh release upload "$TAG" devzone-release.json --clobber
