@@ -592,3 +592,9 @@ anglais. La documentation (ce README) reste en français. Avant chaque push,
   (`scripts/build-devzonectl.sh`, reproductible en local).
 - Les releases suivent le flux develop vers main ; infra-ansible épingle la
   version installée (`agent_version`).
+
+## Licence
+
+devzone est publié sous la [Business Source License 1.1](LICENSE). Vous pouvez l’utiliser librement, y compris en
+production et en entreprise ; vous ne pouvez pas le vendre ni le proposer à des tiers comme service. Chaque version passe
+sous licence Apache 2.0 quatre ans après sa publication.
