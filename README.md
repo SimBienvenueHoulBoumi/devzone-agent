@@ -166,6 +166,44 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
 - **Révocation** : supprimer les objets de `deploy/devzone-installer.yaml`. Les
   modules déjà installés restent gérés par Argo CD.
 
+## Sur sa propre machine (devzonectl up)
+
+De rien à une console ouverte, sous macOS et Linux, sans cluster ni autre dépôt (`internal/local`) :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SimBienvenueHoulBoumi/devzone-agent/main/scripts/install.sh | sh
+devzonectl up --modules gitlab,nexus
+```
+
+| Commande | Effet |
+|---|---|
+| `devzonectl up` | installe, reprend une installation interrompue, ou redémarre une plateforme arrêtée |
+| `devzonectl password` | mot de passe du premier compte |
+| `devzonectl stop` | arrête sans rien supprimer |
+| `devzonectl delete` | supprime la plateforme, ses données et ce que `up` a ajouté à la machine |
+
+- **Avant tout changement**, `up` vérifie la machine (virtualisation, mémoire, disque, ports 80 et 443), montre ce qu'il va
+  faire et demande l'accord (`--yes` le donne d'avance).
+- **Outils** : macOS, minikube et QEMU par Homebrew ; Linux, Docker accessible sans sudo et binaire officiel de minikube
+  (empreinte vérifiée), pour ne dépendre d'aucune distribution.
+- **Cluster** : profil minikube `devzone` avec son propre kubeconfig (`~/.devzone/local/devzone/kubeconfig`) ; celui de
+  l'utilisateur ne change pas. Traefik est en `ClusterIP`, réglage gardé pour les services ajoutés plus tard.
+- **Une plateforme créée autrement n'est jamais touchée** : `up` laisse une trace dans le profil minikube
+  (`devzonectl.json`) ; sans elle, chaque commande refuse (cas du poste installé par infra-ansible).
+- **Une console installée n'est pas réinstallée** : relancer `up` ne la fait jamais reculer de version ; elle se met à
+  jour depuis Configuration → Mises à jour.
+- **Accès** : un service de la session transfère `127.0.0.1:28080` et `28443` vers Traefik et se répare seul. Avec
+  `sudo`, `machine apply` pose les noms dans un bloc de `/etc/hosts`, fait approuver l'autorité de la plateforme et installe
+  un relais des ports 80 et 443, joignable de cette machine seulement. Le relais utilise une copie du programme qui
+  appartient à root et ne lit aucun fichier de l'utilisateur. `--no-machine-access` s'en passe.
+- **Certificat sous macOS** : `delete` le retire du trousseau. Son réglage de confiance, sans effet une fois le certificat
+  absent, reste : macOS ne le retire qu'après une confirmation dans une fenêtre.
+- **Noms dans le cluster** : CoreDNS renvoie le domaine et ses sous-domaines vers Traefik (règle remise à chaque `up`) ;
+  sans elle, l'agent et les services ne trouveraient pas la console, connue du seul `/etc/hosts` de la machine.
+- **« Prêt » veut dire prêt** : `up` ne l'annonce que lorsque la console et la page de connexion répondent sans erreur.
+- **Redémarrage** : sous macOS, le disque est cloné avant ; si le cluster revenait vide, la copie reprend sa place.
+- Windows n'est pas pris en charge.
+
 ## Console autonome (devzonectl console install)
 
 Chaque organisation peut installer sa propre console devzone sur son Kubernetes, isolée chez elle, sans Ansible
@@ -559,3 +597,9 @@ anglais. La documentation (ce README) reste en français. Avant chaque push,
   (`scripts/build-devzonectl.sh`, reproductible en local).
 - Les releases suivent le flux develop vers main ; infra-ansible épingle la
   version installée (`agent_version`).
+
+## Licence
+
+devzone est publié sous la [Business Source License 1.1](LICENSE). Vous pouvez l’utiliser librement, y compris en
+production et en entreprise ; vous ne pouvez pas le vendre ni le proposer à des tiers comme service. Chaque version passe
+sous licence Apache 2.0 quatre ans après sa publication.

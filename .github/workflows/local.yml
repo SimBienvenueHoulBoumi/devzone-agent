@@ -1,0 +1,126 @@
+# devzonectl up on real machines: a whole installation on Linux, and the settings that need root on macOS (its
+# runners have no nested virtualization, so no cluster there). The agent image comes from the latest release: the
+# image of this commit is not published yet.
+name: local platform
+
+on:
+  pull_request:
+    paths: ["cmd/devzonectl/**", "internal/local/**", "internal/console/**", "internal/bootstrap/**", ".github/workflows/local.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: local-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare a user session and the program
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          # The tools of the runner would hide what a new machine is missing.
+          sudo rm -f "$(command -v minikube)" "$(command -v kubectl)"
+          tag="$(gh release view --json tagName -q .tagName)"
+          CGO_ENABLED=0 go build -ldflags "-X main.version=$tag" -o "$HOME/devzonectl" ./cmd/devzonectl
+          cp /etc/hosts "$RUNNER_TEMP/hosts"
+
+      - name: Install
+        run: ~/devzonectl up --yes
+
+      - name: Open the console by its name, on port 443, with the certificate of the system
+        run: &check |
+          for host in devzone.internal auth.devzone.internal zitadel.devzone.internal argocd.devzone.internal; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$host/")"
+            echo "$host $code"
+            [ "$code" -lt 400 ]
+          done
+          [ -n "$(~/devzonectl password)" ]
+          relay="$(systemctl show -p MainPID --value io.devzone.local.relay.service)"
+          owner="$(ps -o user= -p "$relay")"
+          echo "relay runs as $owner"
+          [ "$owner" != root ]
+
+      - name: Run up again, it changes nothing
+        run: |
+          ~/devzonectl up --yes | tee again.txt
+          if grep -q "administrator password" again.txt; then exit 1; fi
+
+      - name: Stop, then start
+        run: |
+          ~/devzonectl stop
+          ~/devzonectl up --yes
+
+      - name: Open the console again
+        run: *check
+
+      - name: Delete, the machine is as before
+        run: |
+          echo devzone | ~/devzonectl delete
+          diff /etc/hosts "$RUNNER_TEMP/hosts"
+          for f in /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /usr/local/share/ca-certificates/devzone-local-ca.crt; do [ ! -e "$f" ]; done
+          if systemctl cat io.devzone.local.relay.service 2>/dev/null; then exit 1; fi
+          if docker ps -a --format '{{.Names}}' | grep -x devzone; then exit 1; fi
+
+      - name: Explain a failure
+        if: failure()
+        run: |
+          export KUBECONFIG="$HOME/.devzone/local/devzone/kubeconfig"
+          mk() { ~/.local/bin/minikube -p devzone kubectl -- "$@"; }
+          mk get pods -A || true
+          mk get applications -n argocd || true
+          mk get events -A --sort-by=.lastTimestamp | tail -30 || true
+          cat ~/.devzone/local/devzone/forward.log || true
+          sudo journalctl -u io.devzone.local.relay --no-pager | tail -20 || true
+          free -m; df -h /
+
+  macos:
+    # Intel: the ARM machines were not available for hours, and the settings tested here do not depend on the processor.
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set the machine up twice, open a page, then remove everything
+        timeout-minutes: 8
+        run: |
+          set -x
+          go build -o devzonectl ./cmd/devzonectl
+          cp /etc/hosts hosts.before
+          # Own configuration: some openssl versions add the same extensions by default, and the certificate is then invalid.
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.conf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -config ca.conf -keyout ca.key -out ca.crt -subj "/CN=devzone-ca"
+          openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj "/CN=devzone.internal"
+          printf 'subjectAltName=DNS:devzone.internal\nextendedKeyUsage=serverAuth\n' > ext
+          openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out srv.crt
+          openssl s_server -accept 28443 -cert srv.crt -key srv.key -www > /dev/null 2>&1 &
+
+          apply() { sudo ./devzonectl machine apply --domain devzone.internal --ca ca.crt --http-port 28080 --https-port 28443; }
+          apply
+          apply
+          [ "$(grep -c 'grafana.devzone.internal' /etc/hosts)" = 1 ]
+          security verify-cert -c srv.crt -p ssl -s devzone.internal
+          for _ in 1 2 3 4 5; do sleep 2; /usr/bin/curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://devzone.internal/ && ok=1 && break; done
+          [ "$ok" = 1 ]
+          [ "$(stat -f '%Su %Lp' /usr/local/libexec/devzone-local/devzonectl)" = "root 755" ]
+
+          sudo ./devzonectl machine remove
+          diff /etc/hosts hosts.before
+          if security verify-cert -c srv.crt -p ssl -s devzone.internal; then exit 1; fi
+          for f in /usr/local/libexec/devzone-local /usr/local/etc/devzone-local /Library/LaunchDaemons/io.devzone.local.relay.plist; do [ ! -e "$f" ]; done
+          if sudo launchctl print system/io.devzone.local.relay; then exit 1; fi

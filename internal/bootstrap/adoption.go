@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -12,6 +13,7 @@ const (
 	adoptionConfigMap = "devzone-adoption"
 	// clés de adoptionConfigMap.
 	adoptionIssuer, adoptionSSO, adoptionZitadel = "clusterIssuer", "ssoNamespace", "zitadelService"
+	adoptionIngress                              = "internalIngress"
 )
 
 // resolveAdoption complète la demande avec l'installation adoptée (émetteur, SSO, Zitadel).
@@ -25,6 +27,7 @@ func (in *Installer) resolveAdoption(ctx context.Context, req Request) (Request,
 			"metadata": map[string]any{"name": adoptionConfigMap, "namespace": ArgoNamespace, "labels": map[string]any{ManagedLabel: "true"}},
 			"data": map[string]any{
 				adoptionIssuer: req.ClusterIssuer, adoptionSSO: req.SSONamespace, adoptionZitadel: req.ZitadelService,
+				adoptionIngress: strconv.FormatBool(req.InternalIngress),
 			},
 		}})
 		if err != nil {
@@ -41,6 +44,7 @@ func (in *Installer) resolveAdoption(ctx context.Context, req Request) (Request,
 		return req, nil
 	}
 	req.SSONamespace, req.ZitadelService = data[adoptionSSO], data[adoptionZitadel]
+	req.InternalIngress = data[adoptionIngress] == "true"
 	if issuer := data[adoptionIssuer]; issuer != "" {
 		req.Issuer, req.ClusterIssuer = "", issuer
 	}
