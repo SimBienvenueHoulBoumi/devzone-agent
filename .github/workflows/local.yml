@@ -97,6 +97,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Set the machine up twice, open a page, then remove everything
+        timeout-minutes: 8
         run: |
           set -x
           go build -o devzonectl ./cmd/devzonectl

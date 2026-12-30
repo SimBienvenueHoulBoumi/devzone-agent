@@ -252,7 +252,10 @@ var trustStores = []struct {
 	{"/etc/ca-certificates/trust-source/anchors", []string{"update-ca-trust"}},
 }
 
-const trustedName = "devzone-local-ca.crt"
+const (
+	trustedName = "devzone-local-ca.crt"
+	untrustWait = 2 * time.Minute
+)
 
 func (m Machine) trust(ctx context.Context) error {
 	if m.OS == "darwin" {
@@ -296,7 +299,15 @@ func (m Machine) untrust(ctx context.Context, ca []byte) error {
 		if !strings.Contains(found, sum) {
 			return nil
 		}
-		_, err := m.Exec.Output(ctx, nil, "security", "delete-certificate", "-t", "-Z", sum, keychain)
+		// Un délai : macOS peut ouvrir une fenêtre de confirmation, que personne ne voit dans une session à distance.
+		ctx, cancel := context.WithTimeout(ctx, untrustWait)
+		defer cancel()
+		// La confiance d'abord (réglages de l'administrateur, -d) : en cas d'échec, le certificat reste trouvable et une
+		// relance reprend (déjà retirée : « could not be found »). Jamais delete-certificate -t : il vise les réglages de l'utilisateur et attend une fenêtre.
+		if _, err := m.Exec.Output(ctx, nil, "security", "remove-trusted-cert", "-d", m.savedCA()); err != nil && !strings.Contains(err.Error(), "could not be found") {
+			return fmt.Errorf("remove the trust in the certificate: %w", err)
+		}
+		_, err := m.Exec.Output(ctx, nil, "security", "delete-certificate", "-Z", sum, keychain)
 		return err
 	}
 	for _, s := range trustStores {

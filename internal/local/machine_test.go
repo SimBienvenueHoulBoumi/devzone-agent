@@ -70,7 +70,7 @@ func TestANewAuthorityReplacesTheOldOne(t *testing.T) {
 		t.Error("the same authority was removed")
 	}
 	apply(authority(t, true))
-	if b.exec.ran("security delete-certificate -t -Z "+sha1Of(b.cluster.ca)) != 1 {
+	if b.exec.ran("security delete-certificate -Z "+sha1Of(b.cluster.ca)) != 1 {
 		t.Errorf("calls %v", b.exec.calls)
 	}
 }
