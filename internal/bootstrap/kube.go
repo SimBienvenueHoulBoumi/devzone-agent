@@ -166,7 +166,9 @@ func (k *Kube) ApplyAs(ctx context.Context, manager string, obj *unstructured.Un
 	return err
 }
 
-// CRDEstablished lit la condition Established de la CRD.
+// CRDEstablished indique si la CRD est établie et son type annoncé par l'API.
+// Pourquoi les deux : l'API n'annonce un nouveau type que quelques secondes après l'avoir établi, et un objet de ce
+// type est refusé d'ici là (« no matches for kind »).
 func (k *Kube) CRDEstablished(ctx context.Context, name string) (bool, error) {
 	crd, err := k.dyn.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -176,10 +178,25 @@ func (k *Kube) CRDEstablished(ctx context.Context, name string) (bool, error) {
 	for _, c := range conds {
 		m, _ := c.(map[string]any)
 		if m["type"] == "Established" && m["status"] == "True" {
-			return true, nil
+			group, _, _ := unstructured.NestedString(crd.Object, "spec", "group")
+			kind, _, _ := unstructured.NestedString(crd.Object, "spec", "names", "kind")
+			return k.served(schema.GroupKind{Group: group, Kind: kind})
 		}
 	}
 	return false, nil
+}
+
+// served indique si l'API annonce ce type ; la découverte est relue s'il est inconnu.
+func (k *Kube) served(kind schema.GroupKind) (bool, error) {
+	_, err := k.mapper.RESTMapping(kind)
+	if meta.IsNoMatchError(err) {
+		k.mapper.Reset()
+		_, err = k.mapper.RESTMapping(kind)
+	}
+	if meta.IsNoMatchError(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // GetSecret lit un Secret et décode ses données ; absent, found est faux.
