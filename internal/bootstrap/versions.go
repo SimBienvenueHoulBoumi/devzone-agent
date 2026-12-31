@@ -3,6 +3,7 @@ package bootstrap
 import (
 	_ "embed"
 	"fmt"
+	"maps"
 
 	"sigs.k8s.io/yaml"
 )
@@ -13,6 +14,7 @@ var versionsFile []byte
 // pinnedVersions : contenu de versions.yaml, lu une fois au chargement du paquet.
 type pinnedVersions struct {
 	ArgoCD struct {
+		Repo   string `json:"repo"`
 		Chart  string `json:"chart"`
 		Digest string `json:"digest"`
 	} `json:"argocd"`
@@ -28,6 +30,7 @@ type App struct {
 	Image  string            `json:"image"`
 	Tag    string            `json:"tag"`
 	Fixed  string            `json:"fixed"`
+	Notes  string            `json:"notes"`
 	Charts map[string]string `json:"charts"`
 }
 
@@ -49,6 +52,12 @@ func pinned(module string) string {
 	}
 	return v
 }
+
+// Apps renvoie les logiciels épinglés hors de leur chart, par module (outils du dépôt).
+func Apps() map[string]App { return maps.Clone(versions.Apps) }
+
+// ArgoCDChart renvoie le dépôt et la version épinglée du chart argo-cd (outils du dépôt).
+func ArgoCDChart() (repo, version string) { return versions.ArgoCD.Repo, versions.ArgoCD.Chart }
 
 // appVersion renvoie l'étiquette épinglée de l'image d'un logiciel (gitlab, nexus) ; une absence est une erreur de
 // construction (testée).
