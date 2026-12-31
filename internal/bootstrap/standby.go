@@ -31,6 +31,9 @@ var standbyWorkloads = map[string][2]string{
 	"nexus":  {nexusNamespace, nexusService},
 }
 
+// serviceDatabases : base CloudNativePG d'un service, dans son namespace, arrêtée et relancée avec lui.
+var serviceDatabases = map[string]string{"gitlab": gitlabDatabase}
+
 // ParseStandby lit « module=gitlab;state=asleep » (ou « state=awake »).
 func ParseStandby(params string) (Module, bool, error) {
 	name, state, ok := strings.Cut(params, ";state=")

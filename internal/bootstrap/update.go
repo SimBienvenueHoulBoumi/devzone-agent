@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,11 +45,8 @@ var (
 	ErrNoVersion = errors.New("no version to move to")
 )
 
-// appImages : image du logiciel, quand sa version ne suit pas celle du chart.
-var appImages = map[string]string{"gitlab": gitlabImage, "nexus": "sonatype/nexus3"}
-
-// chartApps : version livrée par les charts installés avant que l'étiquette de l'image soit épinglée.
-var chartApps = map[string]string{"nexus 5.28.0": "3.98.3"}
+// tagVersion : version du logiciel, en tête de l'étiquette de son image (19.6.4-ce.0, 3.99.3-ubi).
+var tagVersion = regexp.MustCompile(`^\d+\.\d+\.\d+`)
 
 // savedVersion : version d'avant la dernière mise à jour, à laquelle revenir. Data : une copie des volumes existe.
 type savedVersion struct {
@@ -112,26 +110,28 @@ func ParseUpdate(params string) (m Module, back bool, err error) {
 	return m, to == "previous", nil
 }
 
-// cleanVersion retire d'une étiquette d'image ce qui n'est pas la version du logiciel.
+// cleanVersion lit la version du logiciel dans l'étiquette de son image ; vide si elle n'en porte pas.
 func cleanVersion(tag string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(tag, "-ce.0"), "-ubi")
+	return tagVersion.FindString(tag)
 }
 
 // serviceVersion lit la version demandée par la source d'une Application ; vide si elle n'est pas reconnue.
 func serviceVersion(module string, source map[string]any) string {
 	chart, _ := source["targetRevision"].(string)
-	image, ok := appImages[module]
+	app, ok := versions.Apps[module]
 	if !ok {
 		return chart
 	}
 	values, _, _ := unstructured.NestedMap(source, "helm", "valuesObject")
-	if module == "nexus" {
-		if tag, _, _ := unstructured.NestedString(values, "image", "tag"); tag != "" {
-			return cleanVersion(tag)
-		}
-		return chartApps[module+" "+chart]
+	tag := imageTag(values, app.Image)
+	if tag == "" {
+		// Valeurs qui ne changent que l'étiquette : le dépôt reste celui du chart.
+		tag, _, _ = unstructured.NestedString(values, "image", "tag")
 	}
-	return cleanVersion(imageTag(values, image))
+	if tag == "" {
+		return app.Charts[chart]
+	}
+	return cleanVersion(tag)
 }
 
 // imageTag cherche dans des valeurs l'étiquette de l'image repository, d'où qu'elle soit tirée.
@@ -159,7 +159,7 @@ func imageTag(v any, repository string) string {
 
 // knownVersion : version que cet agent installe.
 func knownVersion(module string) string {
-	if _, ok := appImages[module]; ok {
+	if _, ok := versions.Apps[module]; ok {
 		return cleanVersion(appVersion(module))
 	}
 	return pinned(module)
@@ -178,7 +178,7 @@ func versionsOf(module string, source map[string]any) (current, available string
 }
 
 // flawed : la version précède le correctif d'une faille publiée.
-func flawed(module, version string) bool { return older(version, versions.Fixes[module]) }
+func flawed(module, version string) bool { return older(version, versions.Apps[module].Fixed) }
 
 // older compare deux versions X.Y.Z ; faux si l'une n'est pas lisible.
 func older(a, b string) bool {
@@ -410,8 +410,8 @@ func (in *Installer) giveUp(ctx context.Context, m Module, u serviceUpdate, reas
 
 // resume relance le service et sa base.
 func (in *Installer) resume(ctx context.Context, m Module) error {
-	if m.Name == "gitlab" {
-		if err := in.cluster.HibernateDatabase(ctx, gitlabNamespace, gitlabDatabase, false); err != nil {
+	if db, ok := serviceDatabases[m.Name]; ok {
+		if err := in.cluster.HibernateDatabase(ctx, m.Namespace, db, false); err != nil {
 			return err
 		}
 	}
@@ -507,19 +507,19 @@ func (in *Installer) stopForUpdate(ctx context.Context, m Module, u serviceUpdat
 	if err != nil {
 		return u, err
 	}
-	i := slices.IndexFunc(images, func(image string) bool { return strings.Contains(image, appImages[m.Name]+":") })
+	i := slices.IndexFunc(images, func(image string) bool { return strings.Contains(image, appImage(m.Name)+":") })
 	if i < 0 {
 		return u, fmt.Errorf("image of %s not found", m.Name)
 	}
 	if err := in.setAsleep(ctx, m, true); err != nil {
 		return u, err
 	}
-	if m.Name == "gitlab" {
-		// GitLab d'abord : arrêtée la première, sa base perdrait ses dernières écritures.
-		if slices.ContainsFunc(volumes, func(v Volume) bool { return v.InUse && !strings.HasPrefix(v.Name, gitlabDatabase) }) {
+	if db, ok := serviceDatabases[m.Name]; ok {
+		// Le service d'abord : arrêtée la première, sa base perdrait ses dernières écritures.
+		if slices.ContainsFunc(volumes, func(v Volume) bool { return v.InUse && !strings.HasPrefix(v.Name, db) }) {
 			return u, nil
 		}
-		if err := in.cluster.HibernateDatabase(ctx, gitlabNamespace, gitlabDatabase, true); err != nil {
+		if err := in.cluster.HibernateDatabase(ctx, m.Namespace, db, true); err != nil {
 			return u, err
 		}
 	}

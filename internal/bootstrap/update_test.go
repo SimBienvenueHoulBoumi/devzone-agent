@@ -21,7 +21,7 @@ func outdated(t *testing.T) (*recorder, *Installer, Request) {
 	t.Helper()
 	rec, _, in, req := installed(t)
 	values := rec.sources["devzone-gitlab"]["helm"].(map[string]any)["valuesObject"]
-	setTag(values, gitlabImage, "19.6.3-ce.0")
+	setTag(values, appImage("gitlab"), "19.6.3-ce.0")
 	delete(rec.sources["devzone-nexus"]["helm"].(map[string]any)["valuesObject"].(map[string]any), "image")
 	rec.images = []string{"docker.io/gitlab/gitlab-ce:19.6.3-ce.0"}
 	rec.volumes = []Volume{{Name: "data-devzone-gitlab-0", Bytes: 20 << 30}, {Name: "gitlab-db-1", Bytes: 10 << 30}}
