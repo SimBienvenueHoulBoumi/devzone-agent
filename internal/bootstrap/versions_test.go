@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -41,5 +43,36 @@ func TestEveryConsoleComponentHasAReleaseTag(t *testing.T) {
 		if v := ConsoleVersion(c); !tag.MatchString(v) {
 			t.Errorf("console %s = %q, want vX.Y.Z (a published image tag)", c, v)
 		}
+	}
+}
+
+// The published flaws of each application: a pin below the fix must not come back.
+func TestGitLabAndNexusCarryTheirSecurityFixes(t *testing.T) {
+	for app, c := range map[string]struct {
+		pattern string
+		fixed   [3]int
+	}{
+		"gitlab": {`^(\d+)\.(\d+)\.(\d+)-ce\.0$`, [3]int{19, 6, 4}},
+		"nexus":  {`^(\d+)\.(\d+)\.(\d+)-ubi$`, [3]int{3, 99, 0}},
+	} {
+		m := regexp.MustCompile(c.pattern).FindStringSubmatch(appVersion(app))
+		if m == nil {
+			t.Errorf("%s: unexpected tag %q", app, appVersion(app))
+			continue
+		}
+		var got [3]int
+		for i := range got {
+			got[i], _ = strconv.Atoi(m[i+1])
+		}
+		if slices.Compare(got[:], c.fixed[:]) < 0 {
+			t.Errorf("%s: %v is older than the security fix %v", app, got, c.fixed)
+		}
+	}
+}
+
+func TestNexusRunsThePinnedImage(t *testing.T) {
+	image, _ := nexusValues(Request{Domain: "devzone.test"})["image"].(map[string]any)
+	if image["tag"] != appVersion("nexus") {
+		t.Errorf("image = %v", image)
 	}
 }

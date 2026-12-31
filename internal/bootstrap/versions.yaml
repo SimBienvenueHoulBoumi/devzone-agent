@@ -18,6 +18,11 @@ modules:
   gitlab: "5.4.0"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.4.2"
+# Logiciels dont la version ne suit pas celle du chart : étiquette de l'image. À relire à chaque correctif de sécurité.
+apps:
+  gitlab: "19.6.4-ce.0"
+  # Le dernier chart nexus3 (5.28.0) livre encore 3.98.3, touchée par CVE-2026-154392 et CVE-2026-152658.
+  nexus: "3.99.3-ubi"
 # Images lancées hors des charts, épinglées pour le paquet hors ligne (devzonectl bundle create).
 images:
   # PostgreSQL des bases des modules, lancé par CloudNativePG (défaut de l'opérateur 1.31.0 du chart 0.30.0).
