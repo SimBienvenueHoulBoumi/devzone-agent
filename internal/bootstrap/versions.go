@@ -17,6 +17,7 @@ type pinnedVersions struct {
 		Digest string `json:"digest"`
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
+	Apps    map[string]string `json:"apps"`
 	Console map[string]string `json:"console"`
 	Images  map[string]string `json:"images"`
 	Local   map[string]string `json:"local"`
@@ -37,6 +38,16 @@ func pinned(module string) string {
 	v, ok := versions.Modules[module]
 	if !ok || v == "" {
 		panic("versions.yaml: no version for module " + module)
+	}
+	return v
+}
+
+// appVersion renvoie l'étiquette épinglée de l'image d'un logiciel (gitlab, nexus) ; une absence est une erreur de
+// construction (testée).
+func appVersion(app string) string {
+	v, ok := versions.Apps[app]
+	if !ok || v == "" {
+		panic("versions.yaml: no version for application " + app)
 	}
 	return v
 }

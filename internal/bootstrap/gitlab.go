@@ -14,7 +14,6 @@ import (
 // chart générique app-template ; même configuration que le rôle gitlab de la plateforme.
 const (
 	gitlabImage     = "gitlab/gitlab-ce"
-	gitlabImageTag  = "19.6.3-ce.0"
 	gitlabNamespace = "gitlab"
 	gitlabDBUser    = "gitlab"
 	gitlabRootUser  = "root"
@@ -391,7 +390,7 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 			claim("data", "20Gi", "/var/opt/gitlab"),
 		}},
 		"containers": map[string]any{"gitlab": map[string]any{
-			"image": map[string]any{"repository": gitlabImage, "tag": gitlabImageTag},
+			"image": map[string]any{"repository": gitlabImage, "tag": appVersion("gitlab")},
 			"env": map[string]any{
 				"GITLAB_OMNIBUS_CONFIG": secretEnv("gitlab-omnibus", "config"),
 				"GITLAB_ROOT_PASSWORD":  secretEnv("gitlab-root", "password"),
@@ -425,7 +424,7 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 		// Pourquoi attendre : cert-manager émet le certificat après l'ingress, donc après la création du pod. Une
 		// autorité publique ne donne pas de ca.crt : rien à copier. Au bout de 5 min, GitLab démarre quand même.
 		controller["initContainers"] = map[string]any{"trusted-certs": map[string]any{
-			"image": map[string]any{"repository": gitlabImage, "tag": gitlabImageTag},
+			"image": map[string]any{"repository": gitlabImage, "tag": appVersion("gitlab")},
 			"command": []any{"sh", "-c", `mkdir -p /etc/gitlab/trusted-certs
 i=0
 while [ ! -s /ca/tls.crt ] && [ "$i" -lt 60 ]; do i=$((i+1)); sleep 5; done
