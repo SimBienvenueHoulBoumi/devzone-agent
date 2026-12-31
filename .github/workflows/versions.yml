@@ -1,0 +1,51 @@
+# Every day, compares internal/bootstrap/versions.yaml with the published versions, and lists the newer ones in a
+# single open ticket. It changes no version: a person tries them, then releases.
+name: versions
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: versions
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "chore(versions): newer versions are available"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: List the newer versions
+        run: |
+          go run ./tools/check-versions > newer.md
+          cat newer.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open or update the ticket
+        run: |
+          [ -s newer.md ] || { echo "everything is up to date"; exit 0; }
+          {
+            printf '## Need\n\nThese versions are newer than the ones in internal/bootstrap/versions.yaml:\n\n'
+            cat newer.md
+            printf '\nTry them before any release. If one fixes a published flaw, raise its fixed version too.\n'
+          } > body.md
+          number="$(gh issue list --state open --limit 200 --json number,title -q 'map(select(.title == env.TITLE))[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh issue create --title "$TITLE" --body-file body.md
+          elif [ "$(gh issue view "$number" --json body -q .body | tr -d '\r')" != "$(cat body.md)" ]; then
+            gh issue edit "$number" --body-file body.md
+            gh issue comment "$number" --body-file newer.md
+          fi
