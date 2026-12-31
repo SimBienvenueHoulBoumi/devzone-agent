@@ -42,6 +42,9 @@ var (
 	serviceResource     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	namespaceResource   = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 	databaseResource    = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
+	claimResource       = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+	podResource         = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	jobResource         = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 	middlewareResource  = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 )
 
@@ -462,6 +465,14 @@ type ModuleStatus struct {
 	Erasable bool `json:"erasable,omitempty"`
 	// Attention : l'agent ne peut pas remettre seul ce module en état ; Message dit pourquoi, la console ouvre une alerte.
 	Attention bool `json:"attention,omitempty"`
+	// Version : celle du service en place ; Available : celle que cet agent peut installer, si elle est plus récente ;
+	// Security : elle corrige une faille publiée. Vides pour les autres modules.
+	Version   string `json:"version,omitempty"`
+	Available string `json:"available,omitempty"`
+	Security  bool   `json:"security,omitempty"`
+	// Update : dernière mise à jour, tant qu'elle avance ou si elle a échoué. Previous : version à laquelle revenir.
+	Update   *UpdateStatus `json:"update,omitempty"`
+	Previous string        `json:"previous,omitempty"`
 }
 
 // moduleURL : première adresse https de status.summary.externalURLs, au plus maxModuleURL caractères.
@@ -532,7 +543,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 	var external, requested []string
 	var warnings, notices map[string]string
 	var erasing []string
+	updates := map[string]serviceUpdate{}
 	if r.installer != nil {
+		updates = r.installer.serviceUpdates()
 		st.Phase, st.Error, requested = r.installer.State()
 		external = r.installer.External()
 		warnings = r.installer.Warnings()
@@ -580,9 +593,14 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		sync, _, _ := unstructured.NestedString(app.Object, "status", "sync", "status")
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		name := app.GetLabels()[ModuleLabel]
+		source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
+		current, available := versionsOf(name, source)
 		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
 			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), firstNonEmpty(notices[name], warnings[name]))), URL: moduleURL(app.Object),
-			Asleep: isAsleep(&app), CanSleep: standbyWorkloads[name][1] != "",
+			Version: current, Available: available, Security: available != "" && flawed(name, current),
+			Update: updates[name].status(), Previous: updates[name].previous(),
+			// Arrêté le temps d'une mise à jour, le service n'est pas en veille.
+			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "",
 			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""})
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
@@ -612,6 +630,14 @@ func (r *Reporter) Standby(ctx context.Context, m Module, asleep bool) error {
 		return ErrBusy
 	}
 	return r.installer.Standby(ctx, m, asleep)
+}
+
+// Update met un service à jour, ou le ramène à sa version précédente ; sans Installer, rien ne peut l'être.
+func (r *Reporter) Update(ctx context.Context, m Module, back bool) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Update(ctx, m, back)
 }
 
 // Start lance l'installation du socle ; sans Installer, rien ne peut être installé.

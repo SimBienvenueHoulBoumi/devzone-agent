@@ -56,7 +56,16 @@ func (in *Installer) Standby(ctx context.Context, m Module, asleep bool) error {
 	if busy {
 		return ErrBusy
 	}
+	// Des données remises à moitié (Torn) : le service ne doit pas démarrer dessus.
+	if updating, err := in.updating(ctx); err != nil || updating || in.serviceUpdates()[m.Name].Torn {
+		return errors.Join(err, busyIf(err == nil))
+	}
 	defer in.exclusive()()
+	return in.setAsleep(ctx, m, asleep)
+}
+
+// setAsleep arrête ou relance le service ; l'appelant a l'exclusivité.
+func (in *Installer) setAsleep(ctx context.Context, m Module, asleep bool) error {
 	_, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(m))
 	if err != nil {
 		return err

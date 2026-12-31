@@ -18,6 +18,7 @@ type pinnedVersions struct {
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
 	Apps    map[string]string `json:"apps"`
+	Fixes   map[string]string `json:"fixes"`
 	Console map[string]string `json:"console"`
 	Images  map[string]string `json:"images"`
 	Local   map[string]string `json:"local"`

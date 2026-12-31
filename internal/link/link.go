@@ -62,6 +62,7 @@ type Config struct {
 		Start(ctx context.Context, req bootstrap.Request) error
 		Remove(ctx context.Context, module bootstrap.Module, erase bool) error
 		Standby(ctx context.Context, module bootstrap.Module, asleep bool) error
+		Update(ctx context.Context, module bootstrap.Module, back bool) error
 	}
 	// Updater moves the agent to another version on a signed upgrade instruction (#222); when nil, it is refused.
 	Updater interface {

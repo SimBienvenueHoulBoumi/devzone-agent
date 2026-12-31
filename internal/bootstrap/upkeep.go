@@ -113,13 +113,13 @@ func (in *Installer) KeepServices(ctx context.Context, allowed func(context.Cont
 		if !allowed(ctx) {
 			continue
 		}
-		err := in.finishErasures(ctx)
+		err := errors.Join(in.finishErasures(ctx), in.advanceUpdates(ctx, logger))
 		if in.now().Sub(checked) >= upkeepInterval {
 			checked = in.now()
 			err = errors.Join(err, in.findExternal(ctx), in.keepServices(ctx, corrections, logger))
 		}
 		delay = idleInterval
-		if _, erasing := in.serviceState(); len(erasing) > 0 {
+		if _, erasing := in.serviceState(); len(erasing) > 0 || in.anyUpdate() {
 			delay = erasingInterval
 		}
 		msg := ""
@@ -151,7 +151,7 @@ func (in *Installer) keepServices(ctx context.Context, corrections map[string][]
 		in.cancelUpkeep = nil
 		in.mu.Unlock()
 	}()
-	if busy {
+	if busy || in.anyUpdate() {
 		return nil
 	}
 	req, known, err := in.installedRequest(ctx)
