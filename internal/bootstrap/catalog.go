@@ -45,6 +45,14 @@ type Module struct {
 	releaseValues func(req Request) map[string]any
 }
 
+// helmChart : nom du chart qu'une installation Helm de ce module laisserait.
+func (m Module) helmChart() string {
+	if m.Chart != "" {
+		return m.Chart
+	}
+	return m.releaseChart
+}
+
 // ReleaseChart renvoie le chart joint à la release du module (nom, version sans « v », adresse de l'archive) ;
 // ok est faux si le module n'en publie pas.
 func (m Module) ReleaseChart() (name, version, url string, ok bool) {

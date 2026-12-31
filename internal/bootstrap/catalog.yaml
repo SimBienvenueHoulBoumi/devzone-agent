@@ -1,0 +1,81 @@
+# Ce que la console affiche de chaque module : seul endroit où un service est décrit. La console n'a pas de liste à elle.
+#   title   : nom affiché, en français et en anglais ;
+#   about   : à quoi il sert, en français et en anglais ;
+#   service : outil destiné aux utilisateurs ; sinon, pièce de la plateforme ;
+#   offered : proposé à l'installation depuis la page Services ;
+#   entry   : adresse interne, pour un module joignable sans adresse publique ;
+#   secret  : Secret des accès d'administration (namespace/nom) ; la console n'en montre que la commande de lecture ;
+#   roles   : rôles du projet Zitadel qui l'ouvrent, du plus faible au plus fort (read, use, administer).
+traefik:
+  title: { fr: "Traefik", en: "Traefik" }
+  about:
+    fr: "Entrée HTTP et HTTPS des services."
+    en: "HTTP and HTTPS entry point of the services."
+  entry: "http://traefik.traefik.svc"
+  roles: [{ key: "traefik-admin", level: "administer" }]
+cert-manager:
+  title: { fr: "cert-manager", en: "cert-manager" }
+  about:
+    fr: "Certificats TLS délivrés et renouvelés automatiquement."
+    en: "TLS certificates issued and renewed automatically."
+cloudnative-pg:
+  title: { fr: "CloudNativePG", en: "CloudNativePG" }
+  about:
+    fr: "Bases PostgreSQL gérées dans le cluster."
+    en: "PostgreSQL databases managed in the cluster."
+kyverno:
+  title: { fr: "Kyverno", en: "Kyverno" }
+  about:
+    fr: "Règles de sécurité appliquées aux déploiements."
+    en: "Security rules enforced on deployments."
+harbor:
+  # Retiré de l'offre : installé, il garde le mot de passe public de son éditeur et n'a ni adresse ni connexion unique.
+  title: { fr: "Harbor", en: "Harbor" }
+  about:
+    fr: "Registre d'images privé."
+    en: "Private image registry."
+  service: true
+  entry: "http://harbor.harbor.svc"
+zitadel:
+  title: { fr: "Zitadel", en: "Zitadel" }
+  about:
+    fr: "Authentification unique (SSO) des services."
+    en: "Single sign-on (SSO) for the services."
+  secret: "zitadel/zitadel-admin"
+sso:
+  title: { fr: "oauth2-proxy", en: "oauth2-proxy" }
+  about:
+    fr: "Connexion unique aux services par Zitadel (oauth2-proxy sous auth.<domaine>)."
+    en: "Single sign-on to the services through Zitadel (oauth2-proxy under auth.<domain>)."
+gitlab:
+  title: { fr: "GitLab", en: "GitLab" }
+  about:
+    fr: "Dépôts Git et intégration continue."
+    en: "Git repositories and continuous integration."
+  service: true
+  offered: true
+  secret: "gitlab/gitlab-root"
+  roles: [{ key: "gitlab-user", level: "use" }]
+nexus:
+  title: { fr: "Nexus", en: "Nexus" }
+  about:
+    fr: "Bibliothèques pour vos builds : Maven, npm, PyPI."
+    en: "Libraries for your builds: Maven, npm, PyPI."
+  service: true
+  offered: true
+  secret: "nexus/nexus-root"
+  roles: [{ key: "nexus-read", level: "read" }, { key: "nexus", level: "administer" }]
+monitoring:
+  title: { fr: "Métriques et alertes", en: "Metrics and alerts" }
+  about:
+    fr: "Tableaux de bord Grafana, et alertes affichées ici."
+    en: "Grafana dashboards, and alerts shown here."
+  service: true
+  offered: true
+  secret: "monitoring/grafana-admin"
+  roles: [{ key: "grafana-user", level: "use" }]
+devzone-org-operator:
+  title: { fr: "devzone-org-operator", en: "devzone-org-operator" }
+  about:
+    fr: "Chaque organisation Zitadel obtient son namespace, ses quotas et son projet Argo CD."
+    en: "Each Zitadel organization gets its own namespace, quotas and Argo CD project."

@@ -1,7 +1,10 @@
 package bootstrap
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,7 +138,7 @@ func (r *recorder) GetConfigMap(_ context.Context, namespace, name string) (map[
 	return data, ok, r.configMapErr
 }
 
-func (r *recorder) HelmReleasePresent(_ context.Context, namespace string) (bool, error) {
+func (r *recorder) HelmReleasePresent(_ context.Context, namespace, _ string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.helm[namespace], nil
@@ -518,24 +521,48 @@ func TestReporterReportsExternalModules(t *testing.T) {
 }
 
 func TestKubeHelmReleasePresentMatchesDeployedHelmSecretsOnly(t *testing.T) {
+	release := func(chart string) string {
+		var packed bytes.Buffer
+		zw := gzip.NewWriter(&packed)
+		_, _ = fmt.Fprintf(zw, `{"name":"x","chart":{"metadata":{"name":%q}}}`, chart)
+		_ = zw.Close()
+		return base64.StdEncoding.EncodeToString([]byte(base64.StdEncoding.EncodeToString(packed.Bytes())))
+	}
 	secret := func(ns, name string, labels map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "Secret",
 			"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels},
+			"data":     map[string]any{"release": release(ns)},
 		}}
 	}
+	other := secret("sso", "sh.helm.release.v1.other.v1", map[string]any{"owner": "helm", "status": "deployed"})
+	_ = unstructured.SetNestedField(other.Object, release("other"), "data", "release")
+	unreadable := secret("zitadel", "sh.helm.release.v1.zitadel.v1", map[string]any{"owner": "helm", "status": "deployed"})
+	_ = unstructured.SetNestedField(unreadable.Object, "???", "data", "release")
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{secretResource: "SecretList"},
 		secret("traefik", "sh.helm.release.v1.traefik.v1", map[string]any{"owner": "helm", "status": "deployed"}),
 		secret("harbor", "sh.helm.release.v1.harbor.v1", map[string]any{"owner": "helm", "status": "superseded"}),
-		secret("nexus", "nexus-admin", map[string]any{}),
+		secret("nexus", "nexus-admin", map[string]any{}), other, unreadable,
 	)
 	k := &Kube{dyn: dyn}
-	for ns, want := range map[string]bool{"traefik": true, "harbor": false, "nexus": false, "gitlab": false} {
-		got, err := k.HelmReleasePresent(context.Background(), ns)
+	for ns, want := range map[string]bool{"traefik": true, "harbor": false, "nexus": false, "gitlab": false,
+		// Another chart in the namespace is not this module; an unreadable release is left alone.
+		"sso": false, "zitadel": true} {
+		got, err := k.HelmReleasePresent(context.Background(), ns, ns)
 		if err != nil || got != want {
 			t.Errorf("HelmReleasePresent(%s) = %v, %v; want %v", ns, got, err, want)
 		}
+	}
+}
+
+func TestAnyHelmReleaseCountsWithoutAChart(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{secretResource: "SecretList"},
+		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret",
+			"metadata": map[string]any{"name": "r", "namespace": "nexus", "labels": map[string]any{"owner": "helm", "status": "deployed"}}}})
+	if got, err := (&Kube{dyn: dyn}).HelmReleasePresent(context.Background(), "nexus", ""); err != nil || !got {
+		t.Errorf("%v, %v", got, err)
 	}
 }
 

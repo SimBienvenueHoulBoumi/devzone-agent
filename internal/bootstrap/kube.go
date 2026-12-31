@@ -1,9 +1,14 @@
 package bootstrap
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -245,11 +250,11 @@ func (k *Kube) ServiceIP(ctx context.Context, namespace, name string) (string, e
 	return ip, nil
 }
 
-// HelmReleasePresent cherche un Secret de release Helm déployée dans le namespace. Argo CD rend les charts sans
-// créer ces Secrets : seule une installation Helm hors devzone les laisse.
-func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, error) {
+// HelmReleasePresent cherche dans le namespace une release Helm déployée du chart ; vide, de n'importe quel chart.
+// Argo CD rend les charts sans créer ces Secrets : seule une installation Helm hors devzone les laisse.
+func (k *Kube) HelmReleasePresent(ctx context.Context, namespace, chart string) (bool, error) {
 	list, err := k.dyn.Resource(secretResource).Namespace(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "owner=helm,status=deployed", Limit: 1,
+		LabelSelector: "owner=helm,status=deployed",
 	})
 	if apierrors.IsNotFound(err) {
 		return false, nil
@@ -257,7 +262,48 @@ func (k *Kube) HelmReleasePresent(ctx context.Context, namespace string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return len(list.Items) > 0, nil
+	return slices.ContainsFunc(list.Items, func(s unstructured.Unstructured) bool {
+		if chart == "" {
+			return true
+		}
+		encoded, _, _ := unstructured.NestedString(s.Object, "data", "release")
+		name, err := releaseChart(encoded)
+		// Release illisible : le module est tenu pour présent, plutôt que d'en installer un second à côté.
+		return err != nil || name == chart
+	}), nil
+}
+
+// maxRelease borne une release décompressée ; un Secret ne dépasse pas 1 Mio.
+const maxRelease = 32 << 20
+
+// releaseChart lit le nom du chart dans le Secret d'une release Helm : base64 de Kubernetes, puis base64 et gzip de Helm.
+func releaseChart(encoded string) (string, error) {
+	inner, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	packed, err := base64.StdEncoding.DecodeString(string(inner))
+	if err != nil {
+		return "", err
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(packed))
+	if err != nil {
+		return "", err
+	}
+	var release struct {
+		Chart struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"chart"`
+	}
+	if err := json.NewDecoder(io.LimitReader(zr, maxRelease)).Decode(&release); err != nil {
+		return "", err
+	}
+	if release.Chart.Metadata.Name == "" {
+		return "", errors.New("release without a chart name")
+	}
+	return release.Chart.Metadata.Name, nil
 }
 
 // ApplicationAsleep lit la trace de veille d'une Application ; absente ou en suppression, found est faux.
@@ -499,6 +545,8 @@ type Status struct {
 	Phase   string         `json:"phase"`
 	Error   string         `json:"error,omitempty"`
 	Modules []ModuleStatus `json:"modules"`
+	// Catalog : description de chaque module, seule source de la console.
+	Catalog []Description `json:"catalog,omitempty"`
 }
 
 // Reporter lit l'état du socle avec le compte de l'agent (lecture seule) et la phase de l'Installer.
@@ -539,7 +587,7 @@ func (r *Reporter) Allowed(ctx context.Context) bool {
 // Status renvoie l'état du socle : opt-in, phase, et état des Applications créées par l'agent.
 // Sans Argo CD (pas encore installé), la liste des modules est vide.
 func (r *Reporter) Status(ctx context.Context) *Status {
-	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}}
+	st := &Status{Allowed: r.Allowed(ctx), Modules: []ModuleStatus{}, Catalog: descriptions}
 	var external, requested []string
 	var warnings, notices map[string]string
 	var erasing []string
