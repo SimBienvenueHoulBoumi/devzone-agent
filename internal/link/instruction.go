@@ -67,6 +67,8 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
 	case instruction.ActionStandby:
 		return l.answer(ctx, conn, writeMu, ins, l.standbyAnswer(ctx, ins))
+	case instruction.ActionUpdate:
+		return l.answer(ctx, conn, writeMu, ins, l.updateAnswer(ctx, ins))
 	case instruction.ActionUpgrade:
 		return l.answer(ctx, conn, writeMu, ins, l.upgradeAnswer(ctx, ins))
 	case instruction.ActionRepair:
@@ -182,6 +184,38 @@ func (l *Link) standbyAnswer(ctx context.Context, ins instruction.Instruction) b
 		resp.Error = "not_installed"
 	default:
 		l.cfg.Logger.Warn("standby failed", "module", module.Name, "asleep", asleep, "err", err)
+		resp.Error = "failed"
+	}
+	return resp
+}
+
+// updateAnswer lance la mise à jour d'un service, ou son retour en arrière ; ses étapes suivent dans les messages de vie.
+// Refus : not_allowed, invalid_modules, not_installed, asleep (à réveiller d'abord), no_version (rien de plus récent, ou
+// aucune copie), busy, failed.
+func (l *Link) updateAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeUpdate, Nonce: ins.Nonce}
+	if l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
+		resp.Error = "not_allowed"
+		return resp
+	}
+	module, back, err := bootstrap.ParseUpdate(ins.Params)
+	if err != nil {
+		resp.Error = "invalid_modules"
+		return resp
+	}
+	switch err := l.cfg.Base.Update(ctx, module, back); {
+	case err == nil:
+		resp.Accepted = true
+	case errors.Is(err, bootstrap.ErrBusy):
+		resp.Error = "busy"
+	case errors.Is(err, bootstrap.ErrNotInstalled):
+		resp.Error = "not_installed"
+	case errors.Is(err, bootstrap.ErrAsleep):
+		resp.Error = "asleep"
+	case errors.Is(err, bootstrap.ErrNoVersion):
+		resp.Error = "no_version"
+	default:
+		l.cfg.Logger.Warn("update failed", "module", module.Name, "back", back, "err", err)
 		resp.Error = "failed"
 	}
 	return resp

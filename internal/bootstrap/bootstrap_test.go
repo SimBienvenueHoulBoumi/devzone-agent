@@ -53,7 +53,29 @@ type recorder struct {
 	gone   map[string]bool
 	// others: Applications of somebody else, by namespace.
 	others map[string]string
+	// volumes, images: what the services hold and run; jobs: outcome of the copies; notRunning: services not ready yet.
+	volumes    []Volume
+	images     []string
+	jobs       map[string]JobState
+	notRunning bool
 }
+
+func (r *recorder) Volumes(context.Context, string) ([]Volume, error) { return r.volumes, nil }
+
+func (r *recorder) JobState(_ context.Context, _, name string) (JobState, bool, error) {
+	st, found := r.jobs[name]
+	return st, found, nil
+}
+
+func (r *recorder) WorkloadImages(context.Context, string, string) ([]string, error) {
+	return r.images, nil
+}
+
+func (r *recorder) WorkloadReady(context.Context, string, string) (bool, error) {
+	return !r.notRunning, nil
+}
+
+func (r *recorder) ApplicationReady(context.Context, string) (bool, error) { return !r.notRunning, nil }
 
 func (r *recorder) ApplyReport(ctx context.Context, obj *unstructured.Unstructured) (bool, error) {
 	key := obj.GetKind() + " " + obj.GetNamespace() + "/" + obj.GetName()
@@ -206,7 +228,10 @@ func (r *recorder) Apply(_ context.Context, obj *unstructured.Unstructured) erro
 	raw, _ := json.Marshal(obj.Object)
 	r.last[obj.GetKind()+" "+obj.GetNamespace()+"/"+obj.GetName()] = string(raw)
 	if obj.GetKind() == "Application" {
-		r.sources[obj.GetName()], _, _ = unstructured.NestedMap(obj.Object, "spec", "source")
+		// Server-side apply: the standby manager sends no source and leaves the one in place.
+		if source, found, _ := unstructured.NestedMap(obj.Object, "spec", "source"); found {
+			r.sources[obj.GetName()] = source
+		}
 	}
 	if name, _, _ := unstructured.NestedString(obj.Object, "spec", "secretName"); obj.GetKind() == "Certificate" && !r.noCertificates {
 		if r.secrets == nil {

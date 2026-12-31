@@ -96,6 +96,16 @@ type Cluster interface {
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
 	// IngressMiddlewares renvoie les middlewares Traefik d'un Ingress ; vide s'il est absent ou n'en a pas.
 	IngressMiddlewares(ctx context.Context, namespace, name string) (string, error)
+	// Volumes liste les volumes demandés dans le namespace, sauf celui des copies.
+	Volumes(ctx context.Context, namespace string) ([]Volume, error)
+	// JobState lit l'état d'un Job ; found est faux s'il est absent, message dit pourquoi il a échoué.
+	JobState(ctx context.Context, namespace, name string) (state JobState, found bool, err error)
+	// WorkloadImages liste les images des conteneurs d'un StatefulSet.
+	WorkloadImages(ctx context.Context, namespace, name string) ([]string, error)
+	// WorkloadReady indique si un StatefulSet tourne dans sa dernière version.
+	WorkloadReady(ctx context.Context, namespace, name string) (bool, error)
+	// ApplicationReady indique si Argo CD a déployé la source actuelle de l'Application, et qu'elle est saine.
+	ApplicationReady(ctx context.Context, name string) (bool, error)
 	// GetConfigMap lit une ConfigMap ; found est faux si elle est absente.
 	GetConfigMap(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
 	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).
@@ -121,6 +131,8 @@ type Installer struct {
 
 	// upkeep : passage de KeepServices, qui remet des réglages en place sans rien installer de neuf.
 	upkeep bool
+	// newVersion : cet Installer applique la mise à jour demandée d'un service.
+	newVersion bool
 	// work : une seule opération à la fois sur les services (installation, retrait, veille, entretien).
 	work sync.Mutex
 	// wake réveille KeepServices après une demande d'effacement.
@@ -132,6 +144,8 @@ type Installer struct {
 	// notices : services que l'entretien ne peut pas remettre en état, et pourquoi. erasing : effacements en cours.
 	notices map[string]string
 	erasing []string
+	// updates : mises à jour de service, en cours ou passées, par module.
+	updates map[string]serviceUpdate
 	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
 	zitadelService string
 
@@ -192,6 +206,9 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 		if contains(pending, m.Name) {
 			return ErrBusy
 		}
+	}
+	if updating, err := in.updating(ctx); err != nil || updating {
+		return errors.Join(err, busyIf(updating))
 	}
 	in.mu.Lock()
 	if in.phase == PhaseInstalling || in.phase == PhaseApplying {
@@ -385,6 +402,12 @@ func (in *Installer) installModule(ctx context.Context, m Module, req Request) e
 	external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
 	if err != nil {
 		return fmt.Errorf("detect %s: %w", m.Name, err)
+	}
+	if !external {
+		// Une installation ne change pas la version d'un service en place : c'est une décision à part (Update).
+		if keep, err := in.keepsVersion(ctx, m); err != nil || keep {
+			return err
+		}
 	}
 	if external {
 		in.addExternal(m.Name)

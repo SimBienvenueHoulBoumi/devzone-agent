@@ -1,9 +1,9 @@
 package bootstrap
 
 import (
+	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,26 +46,19 @@ func TestEveryConsoleComponentHasAReleaseTag(t *testing.T) {
 	}
 }
 
-// The published flaws of each application: a pin below the fix must not come back.
-func TestGitLabAndNexusCarryTheirSecurityFixes(t *testing.T) {
-	for app, c := range map[string]struct {
-		pattern string
-		fixed   [3]int
-	}{
-		"gitlab": {`^(\d+)\.(\d+)\.(\d+)-ce\.0$`, [3]int{19, 6, 4}},
-		"nexus":  {`^(\d+)\.(\d+)\.(\d+)-ubi$`, [3]int{3, 99, 0}},
-	} {
-		m := regexp.MustCompile(c.pattern).FindStringSubmatch(appVersion(app))
-		if m == nil {
-			t.Errorf("%s: unexpected tag %q", app, appVersion(app))
-			continue
+// A pin below the first version without a published flaw must not come back.
+func TestEveryApplicationCarriesItsSecurityFixes(t *testing.T) {
+	for name, app := range versions.Apps {
+		if _, ok := versions.Modules[name]; !ok || app.Image == "" {
+			t.Errorf("%s: no module, or no image", name)
 		}
-		var got [3]int
-		for i := range got {
-			got[i], _ = strconv.Atoi(m[i+1])
+		for _, v := range append(slices.Collect(maps.Values(app.Charts)), app.Fixed, cleanVersion(app.Tag)) {
+			if _, ok := numbers(v); !ok {
+				t.Errorf("%s: %q is not X.Y.Z", name, v)
+			}
 		}
-		if slices.Compare(got[:], c.fixed[:]) < 0 {
-			t.Errorf("%s: %v is older than the security fix %v", app, got, c.fixed)
+		if older(cleanVersion(app.Tag), app.Fixed) {
+			t.Errorf("%s: %s is older than the security fix %s", name, app.Tag, app.Fixed)
 		}
 	}
 }

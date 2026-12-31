@@ -17,10 +17,18 @@ type pinnedVersions struct {
 		Digest string `json:"digest"`
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
-	Apps    map[string]string `json:"apps"`
+	Apps    map[string]App    `json:"apps"`
 	Console map[string]string `json:"console"`
 	Images  map[string]string `json:"images"`
 	Local   map[string]string `json:"local"`
+}
+
+// App : logiciel dont la version ne suit pas celle de son chart (champs décrits dans versions.yaml).
+type App struct {
+	Image  string            `json:"image"`
+	Tag    string            `json:"tag"`
+	Fixed  string            `json:"fixed"`
+	Charts map[string]string `json:"charts"`
 }
 
 var versions = mustVersions(versionsFile)
@@ -45,9 +53,18 @@ func pinned(module string) string {
 // appVersion renvoie l'étiquette épinglée de l'image d'un logiciel (gitlab, nexus) ; une absence est une erreur de
 // construction (testée).
 func appVersion(app string) string {
-	v, ok := versions.Apps[app]
-	if !ok || v == "" {
+	v := versions.Apps[app].Tag
+	if v == "" {
 		panic("versions.yaml: no version for application " + app)
+	}
+	return v
+}
+
+// appImage renvoie le dépôt de l'image d'un logiciel ; une absence est une erreur de construction (testée).
+func appImage(app string) string {
+	v := versions.Apps[app].Image
+	if v == "" {
+		panic("versions.yaml: no image for application " + app)
 	}
 	return v
 }

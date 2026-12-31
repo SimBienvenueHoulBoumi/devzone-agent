@@ -52,6 +52,8 @@ func fixture(t *testing.T) string {
 }
 
 func TestPushSendsImagesAndChartsToARealRegistry(t *testing.T) {
+	// The sign-in helpers of the machine that runs the tests are not part of it.
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	srv := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
