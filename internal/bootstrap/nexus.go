@@ -194,6 +194,7 @@ func nexusValuesWith(req Request, sso bool) map[string]any {
 	}
 	portalLink(annotations, "Nexus", "Maven, npm and PyPI libraries", roles...)
 	return map[string]any{
+		"image":       map[string]any{"tag": appVersion("nexus")},
 		"persistence": map[string]any{"enabled": true, "size": "20Gi"},
 		// Pourquoi : sans limite propre, le namespace peut en imposer une de 1 Gio, soit la seule mémoire de Java
 		// (-Xmx1024m) : Nexus est alors arrêté par manque de mémoire. 3 Gio : la part comptée par le catalogue.
