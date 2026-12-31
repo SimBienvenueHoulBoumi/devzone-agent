@@ -37,6 +37,10 @@ const (
 	ActionStandby = "standby"
 	// TypeStandby is the standby response type.
 	TypeStandby = "standby"
+	// ActionUpdate asks to move one service to the version the agent knows, or back to the previous one (#285).
+	ActionUpdate = "update"
+	// TypeUpdate is the update response type.
+	TypeUpdate = "update"
 	// MaxParams bounds the signed parameters of an instruction.
 	MaxParams = 1024
 	// MaxTTL bounds an instruction's validity: a signed instruction must not stay usable indefinitely.
@@ -130,7 +134,7 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair, ActionStandby:
+	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair, ActionStandby, ActionUpdate:
 	default:
 		return ErrUnsupportedAction
 	}

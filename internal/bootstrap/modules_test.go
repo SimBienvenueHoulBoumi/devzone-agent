@@ -413,7 +413,7 @@ func TestGitlabValuesServeOmnibusUnderItsHost(t *testing.T) {
 	}
 	values, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject")
 	image, _, _ := unstructured.NestedMap(values, "controllers", "gitlab", "containers", "gitlab", "image")
-	if image["repository"] != gitlabImage || image["tag"] != appVersion("gitlab") {
+	if image["repository"] != appImage("gitlab") || image["tag"] != appVersion("gitlab") {
 		t.Errorf("image = %v", image)
 	}
 	hosts, _, _ := unstructured.NestedSlice(values, "ingress", "gitlab", "hosts")

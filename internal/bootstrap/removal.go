@@ -56,6 +56,9 @@ func (in *Installer) Remove(ctx context.Context, m Module, erase bool) error {
 	if busy {
 		return ErrBusy
 	}
+	if updating, err := in.updating(ctx); err != nil || updating {
+		return errors.Join(err, busyIf(updating))
+	}
 	defer in.exclusive()()
 	in.notice(m.Name, "")
 	if erase {
@@ -64,6 +67,10 @@ func (in *Installer) Remove(ctx context.Context, m Module, erase bool) error {
 		}
 		pending, err := in.pendingErasures(ctx)
 		if err != nil {
+			return err
+		}
+		// La copie part avec le namespace : il n'y a plus de version à laquelle revenir.
+		if err := in.forgetUpdate(ctx, m.Name); err != nil {
 			return err
 		}
 		// Noté avant tout retrait : à partir d'ici l'effacement va à son terme, même si l'agent redémarre.
@@ -81,8 +88,8 @@ func (in *Installer) Remove(ctx context.Context, m Module, erase bool) error {
 		}
 		return err
 	}
-	if m.Name == "gitlab" && !erase {
-		return in.cluster.HibernateDatabase(ctx, gitlabNamespace, gitlabDatabase, true)
+	if db, ok := serviceDatabases[m.Name]; ok && !erase {
+		return in.cluster.HibernateDatabase(ctx, m.Namespace, db, true)
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +24,9 @@ type fakeBase struct {
 	standby map[string]bool
 	// standbyErr: failure of the next standby.
 	standbyErr error
+	// updated: services asked to move, and which way; updateErr: failure of the next one.
+	updated   []string
+	updateErr error
 }
 
 func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) error {
@@ -31,6 +35,11 @@ func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) e
 	}
 	f.standby = map[string]bool{m.Name: asleep}
 	return nil
+}
+
+func (f *fakeBase) Update(_ context.Context, m bootstrap.Module, back bool) error {
+	f.updated = append(f.updated, fmt.Sprint(m.Name, " back=", back))
+	return f.updateErr
 }
 
 func (f *fakeBase) Remove(_ context.Context, m bootstrap.Module, erase bool) error {
@@ -172,6 +181,44 @@ func TestStandbyAnswer(t *testing.T) {
 			}
 			if asleep, asked := tt.base.standby["gitlab"]; asked != tt.accepted || asleep != (tt.accepted && tt.params == sleep) {
 				t.Errorf("standby = %v", tt.base.standby)
+			}
+		})
+	}
+}
+
+func TestUpdateAnswer(t *testing.T) {
+	const forward = "module=gitlab;to=new"
+	tests := []struct {
+		name     string
+		base     *fakeBase
+		params   string
+		accepted bool
+		err      string
+	}{
+		{"update", &fakeBase{allowed: true}, forward, true, ""},
+		{"go back", &fakeBase{allowed: true}, "module=gitlab;to=previous", true, ""},
+		{"refused without the opt-in", &fakeBase{}, forward, false, "not_allowed"},
+		{"refused for a module of the base", &fakeBase{allowed: true}, "module=zitadel;to=new", false, "invalid_modules"},
+		{"refused with a version of the caller", &fakeBase{allowed: true}, "module=gitlab;to=1.2.3", false, "invalid_modules"},
+		{"refused during another operation", &fakeBase{allowed: true, updateErr: bootstrap.ErrBusy}, forward, false, "busy"},
+		{"refused when absent", &fakeBase{allowed: true, updateErr: bootstrap.ErrNotInstalled}, forward, false, "not_installed"},
+		{"refused when asleep", &fakeBase{allowed: true, updateErr: bootstrap.ErrAsleep}, forward, false, "asleep"},
+		{"refused when up to date", &fakeBase{allowed: true, updateErr: bootstrap.ErrNoVersion}, forward, false, "no_version"},
+		{"cluster failure", &fakeBase{allowed: true, updateErr: errors.New("boom")}, forward, false, "failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			l, err := New(Config{PlatformURL: "https://platform.example", Base: tt.base, Logger: newLogger(&logs)})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			resp := l.updateAnswer(context.Background(), instruction.Instruction{Nonce: "n1", Params: tt.params})
+			if resp.Accepted != tt.accepted || resp.Error != tt.err || resp.Nonce != "n1" || resp.Type != instruction.TypeUpdate {
+				t.Errorf("answer = %+v", resp)
+			}
+			if tt.accepted && (len(tt.base.updated) != 1 || strings.HasSuffix(tt.base.updated[0], "true") != strings.HasSuffix(tt.params, "previous")) {
+				t.Errorf("updated = %v", tt.base.updated)
 			}
 		})
 	}

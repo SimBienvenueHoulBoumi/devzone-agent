@@ -18,11 +18,23 @@ modules:
   gitlab: "5.4.0"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.4.2"
-# Logiciels dont la version ne suit pas celle du chart : étiquette de l'image. À relire à chaque correctif de sécurité.
+# Logiciels dont la version ne suit pas celle du chart. Tout ce qui change avec eux est ici, rien n'est écrit dans le code :
+#   image  : dépôt de l'image, sur Docker Hub ;
+#   tag    : étiquette installée ;
+#   fixed  : première version sans faille de sécurité publiée ; en dessous, la mise à jour est signalée comme telle ;
+#   charts : version livrée par un chart installé avant que l'étiquette soit épinglée ici.
 apps:
-  gitlab: "19.6.4-ce.0"
-  # Le dernier chart nexus3 (5.28.0) livre encore 3.98.3, touchée par CVE-2026-154392 et CVE-2026-152658.
-  nexus: "3.99.3-ubi"
+  gitlab:
+    image: "gitlab/gitlab-ce"
+    tag: "19.6.4-ce.0"
+    fixed: "19.6.4"
+  nexus:
+    # Le dernier chart nexus3 (5.28.0) livre encore 3.98.3, touchée par CVE-2026-154392 et CVE-2026-152658.
+    image: "sonatype/nexus3"
+    tag: "3.99.3-ubi"
+    fixed: "3.99.0"
+    charts:
+      "5.28.0": "3.98.3"
 # Images lancées hors des charts, épinglées pour le paquet hors ligne (devzonectl bundle create).
 images:
   # PostgreSQL des bases des modules, lancé par CloudNativePG (défaut de l'opérateur 1.31.0 du chart 0.30.0).
@@ -31,8 +43,8 @@ images:
   zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.33.0"
-  sentinel-web: "v0.45.0"
+  sentinel: "v0.34.0"
+  sentinel-web: "v0.46.0"
 # Plateforme locale (devzonectl up) : mêmes versions que infra-ansible.
 local:
   kubernetes: "v1.33.1"
