@@ -1,6 +1,7 @@
 # Versions épinglées de tout ce que l'agent installe : seul fichier à modifier lors d'une montée de version.
 # Les charts des modules reprennent les versions éprouvées par infra-ansible (versions.yml).
 argocd:
+  repo: "https://argoproj.github.io/argo-helm"
   # Chart argo-cd rendu dans manifests/argocd.yaml par tools/render-argocd.sh (relancer le script après un changement).
   chart: "10.20.9"
   digest: "4846e5bd8707a226d486056bd022e3bb771f1fbd9aebc98e34f74516f76423e8"
@@ -22,17 +23,20 @@ modules:
 #   image  : dépôt de l'image, sur Docker Hub ;
 #   tag    : étiquette installée ;
 #   fixed  : première version sans faille de sécurité publiée ; en dessous, la mise à jour est signalée comme telle ;
+#   notes  : page où l'éditeur annonce ses versions (contrôle quotidien, tools/check-versions) ;
 #   charts : version livrée par un chart installé avant que l'étiquette soit épinglée ici.
 apps:
   gitlab:
     image: "gitlab/gitlab-ce"
     tag: "19.6.4-ce.0"
     fixed: "19.6.4"
+    notes: "https://about.gitlab.com/releases/categories/releases/"
   nexus:
     # Le dernier chart nexus3 (5.28.0) livre encore 3.98.3, touchée par CVE-2026-154392 et CVE-2026-152658.
     image: "sonatype/nexus3"
     tag: "3.99.3-ubi"
     fixed: "3.99.0"
+    notes: "https://help.sonatype.com/en/release-notes.html"
     charts:
       "5.28.0": "3.98.3"
 # Images lancées hors des charts, épinglées pour le paquet hors ligne (devzonectl bundle create).
