@@ -44,6 +44,9 @@ var stepLimits = map[string]time.Duration{
 	StepStopping: 15 * time.Minute, StepCopying: 2 * time.Hour, StepApplying: 15 * time.Minute, StepStarting: 45 * time.Minute,
 }
 
+// placingLimit : attente au plus qu'Argo CD pose la nouvelle version ; ensuite, le service est relancé quand même.
+const placingLimit = 3 * time.Minute
+
 var (
 	// ErrAsleep : un service en veille est d'abord réveillé.
 	ErrAsleep = errors.New("service asleep")
@@ -472,6 +475,10 @@ func (in *Installer) updateStep(ctx context.Context, m Module, u serviceUpdate) 
 		if err := in.applyVersion(ctx, m, u); err != nil {
 			return u, err
 		}
+		// Relancé avant qu'Argo CD ait posé la nouvelle version, le service démarrerait d'abord avec l'ancienne.
+		if placed, err := in.placed(ctx, m, u.To); err != nil || (!placed && in.now().Sub(u.Since) < placingLimit) {
+			return u, err
+		}
 		if err := in.resume(ctx, m); err != nil {
 			return u, err
 		}
@@ -493,6 +500,19 @@ func (in *Installer) updateStep(ctx context.Context, m Module, u serviceUpdate) 
 		return u, nil
 	}
 	return u, fmt.Errorf("unknown step %q", u.Step)
+}
+
+// placed indique si la charge arrêtée porte déjà l'image de cette version.
+func (in *Installer) placed(ctx context.Context, m Module, version string) (bool, error) {
+	w := standbyWorkloads[m.Name]
+	if w[1] == "" {
+		return true, nil
+	}
+	images, err := in.cluster.WorkloadImages(ctx, w[0], w[1])
+	return slices.ContainsFunc(images, func(image string) bool {
+		_, tag, found := strings.Cut(image, appImage(m.Name)+":")
+		return found && cleanVersion(tag) == version
+	}), err
 }
 
 func errMissing(found bool) error {

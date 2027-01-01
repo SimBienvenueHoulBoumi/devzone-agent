@@ -152,6 +152,11 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 	if u = advance(t, in, "gitlab"); u.Step != StepApplying || u.Saved == nil || u.Saved.Version != "19.6.3" {
 		t.Fatalf("after the copy: %+v", u)
 	}
+	// Argo CD has not placed the new version yet: started now, GitLab would first run the old one.
+	if u = advance(t, in, "gitlab"); u.Step != StepApplying || slices.Contains(rec.scaled, "gitlab/devzone-gitlab=1") {
+		t.Fatalf("started with the old version: %+v %v", u, rec.scaled)
+	}
+	rec.images = []string{"docker.io/gitlab/gitlab-ce:" + appVersion("gitlab")}
 	if u = advance(t, in, "gitlab"); u.Step != StepStarting || version(rec, "gitlab") != knownVersion("gitlab") {
 		t.Fatalf("not applied: %+v, version %s", u, version(rec, "gitlab"))
 	}
@@ -182,6 +187,7 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 		t.Fatalf("copy not put back: %+v", u)
 	}
 	finishJob(rec, u.Job, JobState{Done: true})
+	rec.images = []string{"docker.io/gitlab/gitlab-ce:19.6.3-ce.0"}
 	for range 3 {
 		u = advance(t, in, "gitlab")
 	}
