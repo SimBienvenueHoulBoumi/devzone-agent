@@ -106,6 +106,7 @@ func wakes(r *http.Request) bool {
 }
 
 // Door répond à la place des services en veille : 503, et une page qui se recharge jusqu'à ce que le service réponde.
+// Un service mis en veille par un administrateur n'est pas réveillé : la page dit où le faire.
 // Pourquoi sans connexion exigée : git et npm n'ont pas de session. Un visiteur ne peut que relancer un service installé.
 func (in *Installer) Door(ctx context.Context, allowed func(context.Context) bool, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,26 +118,31 @@ func (in *Installer) Door(ctx context.Context, allowed func(context.Context) boo
 			http.Error(w, "not available", http.StatusServiceUnavailable)
 			return
 		}
-		if wakes(r) && allowed(ctx) {
+		held := in.isHeld(module)
+		if !held && wakes(r) && allowed(ctx) {
 			in.wakeUp(ctx, module, logger)
 		}
 		w.Header().Set("Retry-After", "60")
 		if !strings.Contains(r.Header.Get("Accept"), "text/html") {
-			http.Error(w, module+" was asleep and is starting, try again in a few minutes", http.StatusServiceUnavailable)
+			message := " was asleep and is starting, try again in a few minutes"
+			if held {
+				message = " is asleep: an administrator must wake it up on the Services page of the console"
+			}
+			http.Error(w, module+message, http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 		w.Header().Set("Refresh", "5")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprint(w, waitingPage(module, strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "fr")))
+		_, _ = fmt.Fprint(w, waitingPage(module, in.consoleHost(), held, strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "fr")))
 	})
 }
 
 // wakeUp relance le service sans faire attendre la visite ; une seule demande à la fois.
 func (in *Installer) wakeUp(ctx context.Context, module string, logger *slog.Logger) {
 	in.mu.Lock()
-	running := in.waking[module]
+	running := in.waking[module] || in.held[module]
 	if in.waking == nil {
 		in.waking = map[string]bool{}
 	}
@@ -181,16 +187,36 @@ func moduleTitle(module string) Text {
 	return Text{FR: module, EN: module}
 }
 
-func waitingPage(module string, french bool) string {
+// consoleHost : domaine de la console ; vide tant qu'il n'a pas été lu.
+func (in *Installer) consoleHost() string {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.domain
+}
+
+// waitingPage : held, le service attend un administrateur ; sinon il démarre. console : domaine où le réveiller.
+func waitingPage(module, console string, held, french bool) string {
 	title := moduleTitle(module).EN
 	lang, head, text := "en", "%s is starting", "It was asleep to free memory. This takes a few minutes, and the page opens by itself."
 	if french {
 		title = moduleTitle(module).FR
 		lang, head, text = "fr", "%s démarre", "Ce service était en veille pour libérer de la mémoire. Cela prend quelques minutes, la page s'ouvrira toute seule."
 	}
+	link := ""
+	if held {
+		head, text = "%s is asleep", "An administrator put it to sleep to free memory, and must wake it up. This page will then open by itself."
+		label := "Open the Services page"
+		if french {
+			head, text = "%s est en veille", "Un administrateur l'a mis en veille pour libérer de la mémoire, et doit le réveiller. Cette page s'ouvrira ensuite toute seule."
+			label = "Ouvrir la page Services"
+		}
+		if console != "" {
+			link = `<p><a href="https://` + html.EscapeString(console) + `/services">` + label + `</a></p>`
+		}
+	}
 	head = html.EscapeString(fmt.Sprintf(head, title))
 	return `<!doctype html><html lang="` + lang + `"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>` + head + `</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;background:#f4f7f6;color:#12302f}
-main{max-width:30rem;padding:2rem}h1{font-size:1.5rem;margin:0 0 .5rem}p{margin:0}</style></head>
-<body><main role="status"><h1>` + head + `</h1><p>` + html.EscapeString(text) + `</p></main></body></html>`
+main{max-width:30rem;padding:2rem}h1{font-size:1.5rem;margin:0 0 .5rem}p{margin:0 0 1rem}a{color:#0c7a70;font-weight:600}</style></head>
+<body><main role="status"><h1>` + head + `</h1><p>` + html.EscapeString(text) + `</p>` + link + `</main></body></html>`
 }

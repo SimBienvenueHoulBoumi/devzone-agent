@@ -296,14 +296,22 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 		}
 		if !found {
 			in.forget(module)
+			in.setHeld(module, false)
 			errs = append(errs, in.closeDoor(ctx, module))
 			continue
 		}
 		if asleep {
 			in.forget(module)
+			onVisit, err := in.cluster.WakesOnVisit(ctx, ApplicationName(Module{Name: module}))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			in.setHeld(module, !onVisit)
 			errs = append(errs, in.openDoor(ctx, module))
 			continue
 		}
+		in.setHeld(module, false)
 		ready, err := in.cluster.WorkloadReady(ctx, w[0], w[1])
 		if err != nil {
 			errs = append(errs, err)
@@ -382,7 +390,7 @@ func (in *Installer) fallAsleep(ctx context.Context, module string) (bool, error
 	if !known {
 		return false, ErrUnknownModule
 	}
-	return true, in.setAsleep(ctx, m, true)
+	return true, in.setAsleep(ctx, m, true, true)
 }
 
 // standbyState : réglages et mesures d'un service, pour les messages de vie.

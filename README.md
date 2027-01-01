@@ -102,7 +102,9 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   les visites sont celles que compte Traefik, et un service qui calcule (plus de 300m de CPU) ne dort pas. Un compteur
   illisible vaut une visite. `economy=on` fait tourner GitLab avec moins de processus ; il redémarre.
   Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`.
-- **Réveil à la visite** : pendant la veille, l'agent répond à la place du service (route `devzone-wake-<module>`, page
+- **Veille demandée par un administrateur** : elle dure jusqu'à son réveil depuis la console ; une visite montre une page
+  qui le dit, sans rien relancer. Seule la veille automatique (annotation `devzone.dev/wakes-on-visit`) finit à la visite.
+- **Réveil à la visite** : pendant une veille automatique, l'agent répond à la place du service (route `devzone-wake-<module>`, page
   d'attente, statut 503) et le relance dès qu'une page est ouverte ou qu'un client comme git ou npm appelle. Les appels
   d'un onglet resté ouvert ne le réveillent pas, ni une surveillance en `HEAD`, qui ne compte pas comme une visite. La première commande git ou npm échoue : la relancer ensuite.
 - **Nouveau service facultatif** : il dit comment sa mémoire est gérée, dans `standbyWorkloads` s'il peut dormir ou dans

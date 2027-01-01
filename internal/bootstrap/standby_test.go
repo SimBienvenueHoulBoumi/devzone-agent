@@ -145,7 +145,7 @@ func TestSleepingNexusIsNotCalled(t *testing.T) {
 func TestKubeStandbyCalls(t *testing.T) {
 	ctx := context.Background()
 	m, _ := lookup("gitlab")
-	app := standbyApplication(m, true)
+	app := standbyApplication(m, true, false)
 	app.SetLabels(map[string]string{ModuleLabel: "gitlab"})
 	_ = unstructured.SetNestedStringSlice(app.Object, []string{"CreateNamespace=true"}, "spec", "syncPolicy", "syncOptions")
 	sts := &unstructured.Unstructured{Object: map[string]any{

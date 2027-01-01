@@ -41,6 +41,8 @@ type recorder struct {
 	ingress            map[string]string
 	// asleep: installed Applications, true for the sleeping ones.
 	asleep map[string]bool
+	// held: sleeping Applications that a visit must not wake up.
+	held map[string]bool
 	// syncOptions and stopped: what the standby asked for.
 	syncOptions, scaled []string
 	// noCertificates: cert-manager never issues what is requested.
@@ -200,6 +202,12 @@ func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool
 		found = true
 	}
 	return asleep, found, nil
+}
+
+func (r *recorder) WakesOnVisit(_ context.Context, name string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.held[name], nil
 }
 
 func (r *recorder) EnsureSyncOption(_ context.Context, name, option string) error {
