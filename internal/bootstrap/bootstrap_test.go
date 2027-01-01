@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -515,7 +516,7 @@ func TestReporterReportsExternalModules(t *testing.T) {
 	in := NewInstaller(&recorder{})
 	in.addExternal("traefik")
 	st := NewReporter(kube, dyn, "devzone-agent", in).Status(context.Background())
-	if len(st.Modules) != 1 || st.Modules[0] != (ModuleStatus{Name: "traefik", Sync: SyncExternal, Health: "Healthy"}) {
+	if len(st.Modules) != 1 || !reflect.DeepEqual(st.Modules[0], ModuleStatus{Name: "traefik", Sync: SyncExternal, Health: "Healthy"}) {
 		t.Errorf("modules = %+v", st.Modules)
 	}
 }

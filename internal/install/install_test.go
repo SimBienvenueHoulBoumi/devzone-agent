@@ -293,6 +293,28 @@ func TestUpgradeRefusesWithoutAnInstalledAgent(t *testing.T) {
 	}
 }
 
+// Whoever refused to read GitHub at installation is not asked again by an upgrade.
+func TestUpgradeKeepsTheUpdateCheckOff(t *testing.T) {
+	objs, err := Render("v0.2.0", "https://devzone.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, off := range []bool{false, true} {
+		if off {
+			if err := skipUpdateCheck(objs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, o := range objs {
+			if o.GetKind() == "Deployment" {
+				if _, _, _, got, err := installedAgent(o.Object); err != nil || got != off {
+					t.Errorf("%d: off = %v, %v", i, got, err)
+				}
+			}
+		}
+	}
+}
+
 func contains(steps []string, s string) bool { return slices.Contains(steps, s) }
 
 func TestInstallFromTheRegistryAndUpgradeKeepsIt(t *testing.T) {
@@ -306,7 +328,7 @@ func TestInstallFromTheRegistryAndUpgradeKeepsIt(t *testing.T) {
 			dep = o
 		}
 	}
-	platform, version, registry, err := installedAgent(dep.Object)
+	platform, version, registry, _, err := installedAgent(dep.Object)
 	if err != nil || platform != "https://devzone.example.org" || version != "v0.2.0" || registry != "registry.corp/devzone" {
 		t.Errorf("installed: %q %q %q %v", platform, version, registry, err)
 	}

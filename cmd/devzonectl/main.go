@@ -44,6 +44,7 @@ on an existing Kubernetes cluster:
                            | --from-console [--console-namespace <ns>]   on the cluster of the console: no token to copy
                            [--version <vX.Y.Z>] [--ca-file <pem> | --ca-sha256 <fingerprint>] [--allow-bootstrap] [--wait <duration>]
                            [--registry <host[:port]/path>]   agent and its installations from the offline bundle
+                           [--no-update-check]               do not read the tried versions on GitHub once a day
                            [config repository options]
   devzonectl agent upgrade [--version <vX.Y.Z>] [--context <ctx>] [--kubeconfig <file>] [--wait <duration>]
   devzonectl agent allow-bootstrap [--context <ctx>] [--kubeconfig <file>] [config repository options]
@@ -252,6 +253,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	caPin := fs.String("ca-sha256", "", "")
 	allow := fs.Bool("allow-bootstrap", false, "")
 	registry := fs.String("registry", "", "")
+	noUpdateCheck := fs.Bool("no-update-check", false, "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
 	// Cluster de la console : URL, autorité et jeton sont lus dans la console, l'enregistrement est attendu.
 	fromConsole := fs.Bool("from-console", false, "")
@@ -278,7 +280,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 			return err
 		}
 		return installFromConsole(ctx, *kubeconfig, *kubeCtx, *consoleNS, install.Options{
-			Version: *agentVersion, AllowBootstrap: *allow, Wait: *wait, Registry: *registry,
+			Version: *agentVersion, AllowBootstrap: *allow, Wait: *wait, Registry: *registry, NoUpdateCheck: *noUpdateCheck,
 		}, repo, out, open)
 	}
 	if err := install.ValidatePlatform(*platform); err != nil {
@@ -312,7 +314,7 @@ func runInstall(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	}
 	if err := install.Run(ctx, install.Options{
 		Context: name, Platform: *platform, Version: *agentVersion, Token: tok, CA: ca,
-		AllowBootstrap: *allow, Wait: *wait, Registry: *registry,
+		AllowBootstrap: *allow, Wait: *wait, Registry: *registry, NoUpdateCheck: *noUpdateCheck,
 	}, cluster, out); err != nil {
 		return err
 	}

@@ -528,11 +528,13 @@ type ModuleStatus struct {
 	Erasable bool `json:"erasable,omitempty"`
 	// Attention : l'agent ne peut pas remettre seul ce module en état ; Message dit pourquoi, la console ouvre une alerte.
 	Attention bool `json:"attention,omitempty"`
-	// Version : celle du service en place ; Available : celle que cet agent peut installer, si elle est plus récente ;
+	// Version : celle du service en place ; Available : la plus récente à installer, s'il y en a une ;
 	// Security : elle corrige une faille publiée. Vides pour les autres modules.
 	Version   string `json:"version,omitempty"`
 	Available string `json:"available,omitempty"`
-	Security  bool   `json:"security,omitempty"`
+	// Choices : toutes les versions essayées installables par-dessus celle en place, Available la première.
+	Choices  []string `json:"choices,omitempty"`
+	Security bool     `json:"security,omitempty"`
 	// Update : dernière mise à jour, tant qu'elle avance ou si elle a échoué. Previous : version à laquelle revenir.
 	Update   *UpdateStatus `json:"update,omitempty"`
 	Previous string        `json:"previous,omitempty"`
@@ -659,10 +661,15 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		health, _, _ := unstructured.NestedString(app.Object, "status", "health", "status")
 		name := app.GetLabels()[ModuleLabel]
 		source, _, _ := unstructured.NestedMap(app.Object, "spec", "source")
-		current, available := versionsOf(name, source)
+		tried := r.installer.triedVersions()
+		current, choices := tried.versionsOf(name, source)
+		available := ""
+		if len(choices) > 0 {
+			available = choices[0]
+		}
 		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
 			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), firstNonEmpty(notices[name], warnings[name]))), URL: moduleURL(app.Object),
-			Version: current, Available: available, Security: available != "" && flawed(name, current),
+			Version: current, Available: available, Choices: choices, Security: available != "" && tried.flawed(name, current),
 			Update: updates[name].status(), Previous: updates[name].previous(),
 			// Arrêté le temps d'une mise à jour, le service n'est pas en veille.
 			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "",
@@ -697,12 +704,12 @@ func (r *Reporter) Standby(ctx context.Context, m Module, asleep bool) error {
 	return r.installer.Standby(ctx, m, asleep)
 }
 
-// Update met un service à jour, ou le ramène à sa version précédente ; sans Installer, rien ne peut l'être.
-func (r *Reporter) Update(ctx context.Context, m Module, back bool) error {
+// Update met un service à jour vers to, ou le ramène à sa version précédente ; sans Installer, rien ne peut l'être.
+func (r *Reporter) Update(ctx context.Context, m Module, to string) error {
 	if r.installer == nil {
 		return ErrBusy
 	}
-	return r.installer.Update(ctx, m, back)
+	return r.installer.Update(ctx, m, to)
 }
 
 // Start lance l'installation du socle ; sans Installer, rien ne peut être installé.

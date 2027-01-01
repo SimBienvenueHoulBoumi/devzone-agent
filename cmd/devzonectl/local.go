@@ -82,7 +82,7 @@ func runLocal(ctx context.Context, command string, args []string, in io.Reader, 
 			return err
 		}
 		return installFromConsole(ctx, kubeconfig, name, console.Namespace,
-			install.Options{Version: version, AllowBootstrap: true, Wait: 5 * time.Minute}, nil, out, open)
+			install.Options{Version: version, AllowBootstrap: true, Wait: 5 * time.Minute, NoUpdateCheck: p.NoUpdateCheck}, nil, out, open)
 	}
 	platform := local.New(p)
 	switch command {

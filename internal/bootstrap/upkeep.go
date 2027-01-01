@@ -219,6 +219,8 @@ func (in *Installer) keepService(ctx context.Context, m Module, req Request) ([]
 			return nil, fmt.Errorf("%w: %s/%s", errDataSecret, m.Namespace, name)
 		}
 	}
+	// Le service garde sa version : ses réglages se comparent avec elle.
+	req.tags = map[string]string{m.Name: serviceTag(m.Name, live)}
 	tracked := &trackedCluster{Cluster: in.cluster}
 	pass := &Installer{cluster: tracked, now: in.now, zitadel: in.zitadel, nexus: in.nexus, registry: in.registry, upkeep: true,
 		zitadelService: req.ZitadelService, sleep: func(d time.Duration) {
