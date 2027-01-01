@@ -23,6 +23,9 @@ type Config struct {
 	PodNamespace      string
 	// Registry : registre de l'organisation où le paquet hors ligne est chargé (DEVZONE_REGISTRY), vide sinon.
 	Registry string
+	// UpdateCheck : lecture quotidienne des versions essayées sur GitHub (DEVZONE_UPDATE_CHECK=off la coupe) ; jamais avec
+	// un registre, où seules les images du paquet existent.
+	UpdateCheck bool
 }
 
 // Load construit la configuration à partir de getenv (os.Getenv en production).
@@ -37,6 +40,7 @@ func Load(getenv func(string) string) (Config, error) {
 		PodNamespace:      strings.TrimSpace(getenv("POD_NAMESPACE")),
 		Registry:          strings.TrimSpace(getenv("DEVZONE_REGISTRY")),
 	}
+	cfg.UpdateCheck = cfg.Registry == "" && strings.TrimSpace(getenv("DEVZONE_UPDATE_CHECK")) != "off"
 	if cfg.SecretName == "" {
 		cfg.SecretName = defaultSecretName
 	}

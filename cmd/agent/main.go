@@ -21,6 +21,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/config"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/link"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/online"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/platform"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/register"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/repair"
@@ -135,6 +136,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	go installer.KeepAccess(ctx, base.Allowed, logger)
 	// Services : effacements demandés, et réglages remis en place.
 	go installer.KeepServices(ctx, base.Allowed, logger)
+	if cfg.UpdateCheck {
+		go online.Keep(ctx, online.URL, installer.SetTried, logger)
+	}
 	return l.Run(ctx)
 }
 

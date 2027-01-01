@@ -73,6 +73,8 @@ type Options struct {
 	// Registry : registre de l'organisation (paquet hors ligne) ; l'image de l'agent et ses installations en
 	// viennent. Vide : sources publiques.
 	Registry string
+	// NoUpdateCheck : l'agent ne lit pas les versions essayées publiées sur GitHub.
+	NoUpdateCheck bool
 }
 
 // ValidatePlatform exige une URL https ; le message ne reprend pas la valeur saisie.
@@ -143,6 +145,29 @@ func RenderFrom(version, platform, registry string) ([]*unstructured.Unstructure
 	return objs, nil
 }
 
+// updateCheckEnv : « off », l'agent ne lit pas les versions essayées publiées sur GitHub.
+const updateCheckEnv = "DEVZONE_UPDATE_CHECK"
+
+// skipUpdateCheck coupe cette lecture dans le déploiement de l'agent.
+func skipUpdateCheck(objs []*unstructured.Unstructured) error {
+	for _, o := range objs {
+		if o.GetKind() != "Deployment" {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		for _, c := range containers {
+			if ctr, _ := c.(map[string]any); ctr != nil && ctr["name"] == agentContainer {
+				env, _ := ctr["env"].([]any)
+				ctr["env"] = append(env, map[string]any{"name": updateCheckEnv, "value": "off"})
+			}
+		}
+		if err := unstructured.SetNestedSlice(o.Object, containers, "spec", "template", "spec", "containers"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DigestAnnotation : empreinte du jeton et de l'autorité de l'installation, sur le modèle de pod de l'agent.
 const DigestAnnotation = "devzone.internal/install-digest"
 
@@ -164,6 +189,11 @@ func Run(ctx context.Context, opts Options, cluster Cluster, out io.Writer) erro
 	objs, err := RenderFrom(opts.Version, opts.Platform, opts.Registry)
 	if err != nil {
 		return err
+	}
+	if opts.NoUpdateCheck {
+		if err := skipUpdateCheck(objs); err != nil {
+			return err
+		}
 	}
 	// Pourquoi : l'agent ne lit son jeton et son autorité qu'au démarrage ; une réinstallation avec d'autres
 	// valeurs doit le redémarrer, une réinstallation identique non.
@@ -352,13 +382,18 @@ func Upgrade(ctx context.Context, opts UpgradeOptions, cluster Cluster, out io.W
 	if !found {
 		return fmt.Errorf("no agent installed on context %s: install it with devzonectl agent install", opts.Context)
 	}
-	platform, previous, registry, err := installedAgent(current.Object)
+	platform, previous, registry, offline, err := installedAgent(current.Object)
 	if err != nil {
 		return err
 	}
 	objs, err := RenderFrom(opts.Version, platform, registry)
 	if err != nil {
 		return err
+	}
+	if offline {
+		if err := skipUpdateCheck(objs); err != nil {
+			return err
+		}
 	}
 	step(out, "context %s: agent %s -> %s (platform %s)", opts.Context, previous, opts.Version, platform)
 	for _, o := range objs {
@@ -395,8 +430,8 @@ func ref(apiVersion, kind, namespace, name string) *unstructured.Unstructured {
 	return o
 }
 
-// installedAgent lit PLATFORM_URL, DEVZONE_REGISTRY et la version de l'image du conteneur de l'agent en place.
-func installedAgent(obj map[string]any) (platform, version, registry string, err error) {
+// installedAgent lit PLATFORM_URL, DEVZONE_REGISTRY, DEVZONE_UPDATE_CHECK (offline : coupée) et la version de l'image du conteneur de l'agent en place.
+func installedAgent(obj map[string]any) (platform, version, registry string, offline bool, err error) {
 	containers, _, _ := unstructured.NestedSlice(obj, "spec", "template", "spec", "containers")
 	for _, c := range containers {
 		ctr, _ := c.(map[string]any)
@@ -415,13 +450,16 @@ func installedAgent(obj map[string]any) (platform, version, registry string, err
 			if v, _ := e.(map[string]any); v != nil && v["name"] == "DEVZONE_REGISTRY" {
 				registry, _ = v["value"].(string)
 			}
+			if v, _ := e.(map[string]any); v != nil && v["name"] == updateCheckEnv {
+				offline = v["value"] == "off"
+			}
 		}
 		if err := ValidatePlatform(platform); err != nil {
-			return "", "", "", fmt.Errorf("installed agent: %w", err)
+			return "", "", "", false, fmt.Errorf("installed agent: %w", err)
 		}
-		return platform, version, registry, nil
+		return platform, version, registry, offline, nil
 	}
-	return "", "", "", errors.New("installed agent: container agent missing")
+	return "", "", "", false, errors.New("installed agent: container agent missing")
 }
 
 // waitRolledOut attend que la nouvelle version soit déployée : génération observée, réplicas à jour et disponibles.

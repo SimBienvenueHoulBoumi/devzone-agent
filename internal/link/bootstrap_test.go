@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -37,8 +36,8 @@ func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) e
 	return nil
 }
 
-func (f *fakeBase) Update(_ context.Context, m bootstrap.Module, back bool) error {
-	f.updated = append(f.updated, fmt.Sprint(m.Name, " back=", back))
+func (f *fakeBase) Update(_ context.Context, m bootstrap.Module, to string) error {
+	f.updated = append(f.updated, m.Name+" to="+to)
 	return f.updateErr
 }
 
@@ -199,7 +198,9 @@ func TestUpdateAnswer(t *testing.T) {
 		{"go back", &fakeBase{allowed: true}, "module=gitlab;to=previous", true, ""},
 		{"refused without the opt-in", &fakeBase{}, forward, false, "not_allowed"},
 		{"refused for a module of the base", &fakeBase{allowed: true}, "module=zitadel;to=new", false, "invalid_modules"},
-		{"refused with a version of the caller", &fakeBase{allowed: true}, "module=gitlab;to=1.2.3", false, "invalid_modules"},
+		{"a chosen version", &fakeBase{allowed: true}, "module=gitlab;to=19.7.0", true, ""},
+		{"refused with a version the agent did not try", &fakeBase{allowed: true, updateErr: bootstrap.ErrNoVersion}, "module=gitlab;to=1.2.3", false, "no_version"},
+		{"refused with an image tag", &fakeBase{allowed: true}, "module=gitlab;to=latest", false, "invalid_modules"},
 		{"refused during another operation", &fakeBase{allowed: true, updateErr: bootstrap.ErrBusy}, forward, false, "busy"},
 		{"refused when absent", &fakeBase{allowed: true, updateErr: bootstrap.ErrNotInstalled}, forward, false, "not_installed"},
 		{"refused when asleep", &fakeBase{allowed: true, updateErr: bootstrap.ErrAsleep}, forward, false, "asleep"},
@@ -217,7 +218,7 @@ func TestUpdateAnswer(t *testing.T) {
 			if resp.Accepted != tt.accepted || resp.Error != tt.err || resp.Nonce != "n1" || resp.Type != instruction.TypeUpdate {
 				t.Errorf("answer = %+v", resp)
 			}
-			if tt.accepted && (len(tt.base.updated) != 1 || strings.HasSuffix(tt.base.updated[0], "true") != strings.HasSuffix(tt.params, "previous")) {
+			if tt.accepted && (len(tt.base.updated) != 1 || !strings.HasSuffix(tt.params, tt.base.updated[0][strings.Index(tt.base.updated[0], "to="):])) {
 				t.Errorf("updated = %v", tt.base.updated)
 			}
 		})

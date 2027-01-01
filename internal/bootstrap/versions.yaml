@@ -24,18 +24,27 @@ modules:
 #   tag    : étiquette installée ;
 #   fixed  : première version sans faille de sécurité publiée ; en dessous, la mise à jour est signalée comme telle ;
 #   notes  : page où l'éditeur annonce ses versions (contrôle quotidien, tools/check-versions) ;
+#   tried  : versions essayées avec cette plateforme, proposées à la mise à jour, tag comprise. from : plus ancienne
+#            version à partir de laquelle l'installer (étapes obligatoires de l'éditeur) ;
 #   charts : version livrée par un chart installé avant que l'étiquette soit épinglée ici.
+# revision : à augmenter à chaque changement de fixed ou de tried ; la liste est publiée en ligne, signée, et les agents
+# en place refusent une liste plus ancienne que la dernière qu'ils ont lue.
+revision: 1
 apps:
   gitlab:
     image: "gitlab/gitlab-ce"
     tag: "19.6.4-ce.0"
     fixed: "19.6.4"
+    tried:
+      - { tag: "19.6.4-ce.0", from: "19.5.0" }
     notes: "https://about.gitlab.com/releases/categories/releases/"
   nexus:
     # Le dernier chart nexus3 (5.28.0) livre encore 3.98.3, touchée par CVE-2026-154392 et CVE-2026-152658.
     image: "sonatype/nexus3"
     tag: "3.99.3-ubi"
     fixed: "3.99.0"
+    tried:
+      - { tag: "3.99.3-ubi" }
     notes: "https://help.sonatype.com/en/release-notes.html"
     charts:
       "5.28.0": "3.98.3"

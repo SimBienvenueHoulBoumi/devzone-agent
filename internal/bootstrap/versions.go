@@ -19,10 +19,12 @@ type pinnedVersions struct {
 		Digest string `json:"digest"`
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
-	Apps    map[string]App    `json:"apps"`
-	Console map[string]string `json:"console"`
-	Images  map[string]string `json:"images"`
-	Local   map[string]string `json:"local"`
+	// Revision : numéro de la liste des versions essayées.
+	Revision int               `json:"revision"`
+	Apps     map[string]App    `json:"apps"`
+	Console  map[string]string `json:"console"`
+	Images   map[string]string `json:"images"`
+	Local    map[string]string `json:"local"`
 }
 
 // App : logiciel dont la version ne suit pas celle de son chart (champs décrits dans versions.yaml).
@@ -32,6 +34,7 @@ type App struct {
 	Fixed  string            `json:"fixed"`
 	Notes  string            `json:"notes"`
 	Charts map[string]string `json:"charts"`
+	Tried  []TriedVersion    `json:"tried"`
 }
 
 var versions = mustVersions(versionsFile)

@@ -76,14 +76,20 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
 - **Réglages des services** : toutes les 10 minutes, l'agent prépare de nouveau GitLab, Nexus et les métriques avec le
   code de leur installation et remet ce qui manque ou a changé (identifiants de connexion, routes, adresse de Traefik).
   Jamais une autre version, jamais un secret dont dépendent les données ; arrêt après trois corrections en une heure.
-- **Instruction `update`** : `module=gitlab;to=new` met GitLab, Nexus ou les métriques à la version que connaît l'agent ;
+- **Instruction `update`** : `module=gitlab;to=new` met GitLab, Nexus ou les métriques à la plus récente des versions
+  essayées, `to=19.7.0` à l'une d'elles (toute autre est refusée) ;
   `to=previous` revient à celle d'avant. Étapes, reprises après un redémarrage de l'agent : arrêt du service et de sa
   base, copie de ses volumes dans le volume `devzone-copy` du même namespace (place vérifiée avant, une seule copie
   gardée), nouvelle version, attente d'un service sain. Copie en échec : rien n'est mis à jour et le service repart
   comme il était. Le retour remet la copie : ce qui a été écrit depuis la mise à jour est perdu. Une installation du
   socle ne change jamais la version d'un service en place. Refus : `not_allowed`, `invalid_modules`, `not_installed`,
-  `asleep`, `no_version`, `busy`, `failed`. Les messages de vie portent `version`, `available`, `security` (faille
-  publiée corrigée, liste `fixes` de `versions.yaml`), `update` et `previous`.
+  `asleep`, `no_version`, `busy`, `failed`. Les messages de vie portent `version`, `available`, `choices`, `security`
+  (faille publiée corrigée, `fixed` de `versions.yaml`), `update` et `previous`.
+- **Versions essayées** : `tried` de `versions.yaml`. À chaque changement sur `main` (augmenter `revision`), le workflow
+  `services` signe la liste et la publie ; les agents en place la lisent une fois par jour et proposent ces versions sans
+  être mis à jour. Ils n'acceptent que la signature de ce workflow, jamais une liste plus ancienne, et n'y lisent que des
+  numéros de version : images et réglages restent dans l'agent. `--no-update-check` coupe cette lecture ; un paquet hors
+  ligne ne propose que ses propres versions.
 - **Instruction `standby`** : `module=gitlab;state=asleep` arrête GitLab ou Nexus et libère sa mémoire, `state=awake`
   le relance. Rien n'est supprimé. L'agent met son StatefulSet à 0 réplique ; son Application Argo CD porte
   l'annotation `devzone.dev/asleep` et ignore ce nombre : ni Argo CD ni une autre installation ne le relancent. La base de GitLab reste allumée.
