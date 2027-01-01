@@ -27,6 +27,8 @@ const (
 	correctionWindow = time.Hour
 	// signInAnnotation : empreinte des identifiants de connexion ; elle fait redémarrer le service quand ils changent.
 	signInAnnotation = "devzone.dev/sign-in"
+	// economyAnnotation : GitLab redémarre quand le mode économe change, car il lit sa configuration au démarrage.
+	economyAnnotation = "devzone.dev/economy"
 )
 
 // signIn : application Zitadel par laquelle un service se connecte, et Secret où sont ses identifiants.
@@ -89,6 +91,11 @@ func (in *Installer) installedRequest(ctx context.Context) (req Request, ok bool
 		}
 	}
 	req.Registry = in.registry
+	settings, err := in.loadSettings(ctx)
+	if err != nil {
+		return req, false, err
+	}
+	req.economy = settings["gitlab"].Economy
 	req, err = in.resolveAdoption(ctx, req)
 	return req, err == nil, err
 }
@@ -247,8 +254,16 @@ func (in *Installer) keepService(ctx context.Context, m Module, req Request) ([]
 		return tracked.changes, err
 	}
 	// Autre chose que l'adresse de Traefik ou les identifiants a changé : une nouvelle recette, laissée à une installation.
-	if sameJSON(live, wanted) || !sameJSON(recipe(live), recipe(wanted)) {
+	if sameJSON(live, wanted) {
 		return tracked.changes, nil
+	}
+	if !sameJSON(recipe(live), recipe(wanted)) {
+		// Le mode économe vient de changer : seule différence admise.
+		req.economy = !req.economy
+		other, _, err := unstructured.NestedMap(Application(m, req).Object, "spec", "source")
+		if err != nil || !canEconomize(m.Name) || !sameJSON(recipe(live), recipe(other)) {
+			return tracked.changes, err
+		}
 	}
 	if err := in.cluster.Apply(ctx, app); err != nil {
 		return tracked.changes, err

@@ -26,6 +26,9 @@ type fakeBase struct {
 	// updated: services asked to move, and which way; updateErr: failure of the next one.
 	updated   []string
 	updateErr error
+	// configured: settings asked for; configureErr: failure of the next ones.
+	configured   []string
+	configureErr error
 }
 
 func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) error {
@@ -34,6 +37,11 @@ func (f *fakeBase) Standby(_ context.Context, m bootstrap.Module, asleep bool) e
 	}
 	f.standby = map[string]bool{m.Name: asleep}
 	return nil
+}
+
+func (f *fakeBase) Configure(_ context.Context, m bootstrap.Module, s bootstrap.ServiceSettings) error {
+	f.configured = append(f.configured, m.Name+" "+s.String())
+	return f.configureErr
 }
 
 func (f *fakeBase) Update(_ context.Context, m bootstrap.Module, to string) error {
@@ -180,6 +188,38 @@ func TestStandbyAnswer(t *testing.T) {
 			}
 			if asleep, asked := tt.base.standby["gitlab"]; asked != tt.accepted || asleep != (tt.accepted && tt.params == sleep) {
 				t.Errorf("standby = %v", tt.base.standby)
+			}
+		})
+	}
+}
+
+func TestSettingsAnswer(t *testing.T) {
+	const params = "module=gitlab;idle=7200;economy=on"
+	for _, tt := range []struct {
+		name, params, err string
+		base              *fakeBase
+	}{
+		{"settings", params, "", &fakeBase{allowed: true}},
+		{"refused without the opt-in", params, "not_allowed", &fakeBase{}},
+		{"refused for a module the platform needs", "module=zitadel;idle=7200;economy=off", "invalid_modules", &fakeBase{allowed: true}},
+		{"refused when too short", "module=gitlab;idle=60;economy=off", "invalid_modules", &fakeBase{allowed: true}},
+		{"refused for a mode the service lacks", params, "invalid_modules", &fakeBase{allowed: true, configureErr: bootstrap.ErrNoSetting}},
+		{"refused while installing", params, "busy", &fakeBase{allowed: true, configureErr: bootstrap.ErrBusy}},
+		{"refused when absent", params, "not_installed", &fakeBase{allowed: true, configureErr: bootstrap.ErrNotInstalled}},
+		{"cluster failure", params, "failed", &fakeBase{allowed: true, configureErr: errors.New("boom")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			l, err := New(Config{PlatformURL: "https://platform.example", Base: tt.base, Logger: newLogger(&logs)})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			resp := l.settingsAnswer(context.Background(), instruction.Instruction{Nonce: "n1", Params: tt.params})
+			if resp.Accepted != (tt.err == "") || resp.Error != tt.err || resp.Nonce != "n1" || resp.Type != instruction.TypeSettings {
+				t.Errorf("answer = %+v", resp)
+			}
+			if resp.Accepted && (len(tt.base.configured) != 1 || tt.base.configured[0] != "gitlab 7200;on") {
+				t.Errorf("configured = %v", tt.base.configured)
 			}
 		})
 	}

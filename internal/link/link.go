@@ -63,6 +63,8 @@ type Config struct {
 		Remove(ctx context.Context, module bootstrap.Module, erase bool) error
 		Standby(ctx context.Context, module bootstrap.Module, asleep bool) error
 		Update(ctx context.Context, module bootstrap.Module, to string) error
+		// Configure change les réglages de veille et de mémoire d'un service.
+		Configure(ctx context.Context, module bootstrap.Module, s bootstrap.ServiceSettings) error
 	}
 	// Updater moves the agent to another version on a signed upgrade instruction (#222); when nil, it is refused.
 	Updater interface {

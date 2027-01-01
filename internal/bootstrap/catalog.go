@@ -92,6 +92,8 @@ type Request struct {
 	Registry string
 	// tags : étiquette d'image d'un service, à la place de celle de cet agent.
 	tags map[string]string
+	// economy : GitLab avec moins de processus.
+	economy bool
 }
 
 // tag renvoie l'étiquette de l'image d'un service : celle demandée, sinon celle de cet agent.

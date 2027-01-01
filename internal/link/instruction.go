@@ -67,6 +67,8 @@ func (l *Link) handleMessage(ctx context.Context, conn *websocket.Conn, writeMu 
 		return l.answer(ctx, conn, writeMu, ins, l.removeAnswer(ctx, ins))
 	case instruction.ActionStandby:
 		return l.answer(ctx, conn, writeMu, ins, l.standbyAnswer(ctx, ins))
+	case instruction.ActionSettings:
+		return l.answer(ctx, conn, writeMu, ins, l.settingsAnswer(ctx, ins))
 	case instruction.ActionUpdate:
 		return l.answer(ctx, conn, writeMu, ins, l.updateAnswer(ctx, ins))
 	case instruction.ActionUpgrade:
@@ -184,6 +186,35 @@ func (l *Link) standbyAnswer(ctx context.Context, ins instruction.Instruction) b
 		resp.Error = "not_installed"
 	default:
 		l.cfg.Logger.Warn("standby failed", "module", module.Name, "asleep", asleep, "err", err)
+		resp.Error = "failed"
+	}
+	return resp
+}
+
+// settingsAnswer change la veille automatique et le mode économe d'un service.
+// Refus : not_allowed, invalid_modules (hors liste, ou réglage que le service n'a pas), not_installed, busy, failed.
+func (l *Link) settingsAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
+	resp := bootstrapResponse{Type: instruction.TypeSettings, Nonce: ins.Nonce}
+	if l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
+		resp.Error = "not_allowed"
+		return resp
+	}
+	module, settings, err := bootstrap.ParseSettings(ins.Params)
+	if err != nil {
+		resp.Error = "invalid_modules"
+		return resp
+	}
+	switch err := l.cfg.Base.Configure(ctx, module, settings); {
+	case err == nil:
+		resp.Accepted = true
+	case errors.Is(err, bootstrap.ErrBusy):
+		resp.Error = "busy"
+	case errors.Is(err, bootstrap.ErrNotInstalled):
+		resp.Error = "not_installed"
+	case errors.Is(err, bootstrap.ErrNoSetting):
+		resp.Error = "invalid_modules"
+	default:
+		l.cfg.Logger.Warn("settings not applied", "module", module.Name, "err", err)
 		resp.Error = "failed"
 	}
 	return resp

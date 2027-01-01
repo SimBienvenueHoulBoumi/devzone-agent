@@ -95,6 +95,17 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   l'annotation `devzone.dev/asleep` et ignore ce nombre : ni Argo CD ni une autre installation ne le relancent. La base de GitLab reste allumée.
   Refus : `not_allowed`, `invalid_modules`, `not_installed`, `busy`, `failed`. Les messages de vie portent `asleep` et
   `canSleep` pour chaque module.
+- **Instruction `settings`** : `module=gitlab;idle=7200;economy=on` règle la mémoire d'un service, gardée dans le
+  ConfigMap `argocd/devzone-service-settings` : ni un redémarrage ni une mise à jour ne la perdent.
+  `idle` endort GitLab ou Nexus après ce nombre de secondes sans visite (900 à 604800, `0` : jamais, choix de départ) ;
+  les visites sont celles que compte Traefik, et un service qui calcule (plus de 300m de CPU) ne dort pas. Un compteur
+  illisible vaut une visite. `economy=on` fait tourner GitLab avec moins de processus ; il redémarre.
+  Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`.
+- **Réveil à la visite** : pendant la veille, l'agent répond à la place du service (route `devzone-wake-<module>`, page
+  d'attente, statut 503) et le relance dès qu'une page est ouverte ou qu'un client comme git ou npm appelle. Les appels
+  d'un onglet resté ouvert ne le réveillent pas, ni une surveillance en `HEAD`, qui ne compte pas comme une visite. La première commande git ou npm échoue : la relancer ensuite.
+- **Nouveau service facultatif** : il dit comment sa mémoire est gérée, dans `standbyWorkloads` s'il peut dormir ou dans
+  `alwaysOn` avec la raison ; un test le vérifie.
 - **Instruction `repair`** : une réparation d'une liste fermée, qui ne supprime rien :
   `kind=restart;namespace=gitlab;workload=StatefulSet/devzone-gitlab` (redémarrage progressif) ou
   `kind=resync;module=gitlab` (retour à la configuration par Argo CD, sans suppression). Cibles : les charges des
