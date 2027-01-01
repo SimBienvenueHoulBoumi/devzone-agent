@@ -99,7 +99,7 @@ func (in *Installer) checkErasable(ctx context.Context, m Module) error {
 	if !erasable(m.Name) {
 		return fmt.Errorf("%w: %q", ErrNotErasable, m.Name)
 	}
-	helm, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
+	helm, err := in.cluster.HelmReleasePresent(ctx, m.Namespace, "")
 	if err != nil {
 		return err
 	}

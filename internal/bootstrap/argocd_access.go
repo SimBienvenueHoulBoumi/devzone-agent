@@ -61,7 +61,7 @@ func (in *Installer) openArgoCD(ctx context.Context, req Request) {
 // exposeArgoCD relie Argo CD à Zitadel puis publie argocd.<domaine>. L'adresse vient en dernier : à ce moment la
 // connexion passe par Zitadel et le compte admin local est fermé (secours : « argocd admin » avec le kubeconfig).
 func (in *Installer) exposeArgoCD(ctx context.Context, req Request) error {
-	external, err := in.cluster.HelmReleasePresent(ctx, ArgoNamespace)
+	external, err := in.cluster.HelmReleasePresent(ctx, ArgoNamespace, "")
 	if err != nil || external {
 		return err
 	}

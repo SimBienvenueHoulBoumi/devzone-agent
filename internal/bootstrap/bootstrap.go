@@ -108,8 +108,8 @@ type Cluster interface {
 	ApplicationReady(ctx context.Context, name string) (bool, error)
 	// GetConfigMap lit une ConfigMap ; found est faux si elle est absente.
 	GetConfigMap(ctx context.Context, namespace, name string) (data map[string]string, found bool, err error)
-	// HelmReleasePresent indique si le namespace porte une release Helm déployée (installation hors devzone).
-	HelmReleasePresent(ctx context.Context, namespace string) (bool, error)
+	// HelmReleasePresent indique si le namespace porte une release Helm déployée de ce chart (vide : de n'importe lequel).
+	HelmReleasePresent(ctx context.Context, namespace, chart string) (bool, error)
 }
 
 // Installer installe le socle, une fois à la fois, et garde la phase courante pour les messages de vie.
@@ -399,7 +399,7 @@ func (in *Installer) installModule(ctx context.Context, m Module, req Request) e
 	}
 	// Pourquoi : sur le cluster qui héberge la console, traefik, cert-manager, cloudnative-pg et zitadel sont
 	// déjà installés par Helm ; une Application Argo CD dans le même namespace se battrait avec eux.
-	external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace)
+	external, err := in.cluster.HelmReleasePresent(ctx, m.Namespace, m.helmChart())
 	if err != nil {
 		return fmt.Errorf("detect %s: %w", m.Name, err)
 	}
@@ -501,7 +501,7 @@ func (in *Installer) findExternal(ctx context.Context) error {
 	for _, m := range catalog {
 		external := adopted.ssoAdopted()
 		if m.Name != "sso" {
-			if external, err = in.cluster.HelmReleasePresent(ctx, m.Namespace); err != nil {
+			if external, err = in.cluster.HelmReleasePresent(ctx, m.Namespace, m.helmChart()); err != nil {
 				return fmt.Errorf("detect %s: %w", m.Name, err)
 			}
 		}
