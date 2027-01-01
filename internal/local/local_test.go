@@ -227,6 +227,34 @@ func TestUpInstallsThenChangesNothingTheSecondTime(t *testing.T) {
 	})
 }
 
+// The console links to Argo CD: right after a restart it still answered 503 while devzone was said to be running.
+func TestUpWaitsForArgoCDButDoesNotNeedIt(t *testing.T) {
+	for name, answersAfter := range map[string]int{"slow": 3, "never": -1} {
+		t.Run(name, func(t *testing.T) {
+			b, calls := newBench(t, "linux"), 0
+			b.argoWait = 50 * time.Millisecond
+			b.probe = func(_ context.Context, _, host string, _ []byte) error {
+				if host != "argocd."+b.Domain {
+					return nil
+				}
+				if calls++; answersAfter < 0 || calls < answersAfter {
+					return errors.New("503")
+				}
+				return nil
+			}
+			if err := b.Up(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if calls < 3 {
+				t.Errorf("Argo CD asked %d times, want it waited for", calls)
+			}
+			if warned := strings.Contains(b.out.String(), "Argo CD does not answer yet"); warned != (answersAfter < 0) {
+				t.Errorf("warned = %v, output:\n%s", warned, b.out)
+			}
+		})
+	}
+}
+
 func TestUpResumesAnInterruptedInstallation(t *testing.T) {
 	b := newBench(t, "linux")
 	b.installEr = errors.New("network down")
