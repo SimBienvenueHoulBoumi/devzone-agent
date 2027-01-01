@@ -161,6 +161,13 @@ type Installer struct {
 	settings   map[string]ServiceSettings
 	usages     map[string]Usage
 	activities map[string]activity
+	// policy : gestion automatique de la mémoire, lue dans le cluster (policyRead) ; memoryUsed et memoryTotal : mémoire
+	// du cluster ; economized : services passés en mode économe pendant leur
+	// veille en cours, pour ne pas recommencer à chaque mesure.
+	policy                  MemoryPolicy
+	policyRead              bool
+	memoryUsed, memoryTotal int64
+	economized              map[string]bool
 	// savedActivity : ce que le cluster garde des activités ; KeepStandby seul y touche.
 	savedActivity map[string]string
 	// domain : domaine en place, pour les messages de vie.
@@ -310,6 +317,12 @@ func (in *Installer) reinstallWarned(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
+	settings, err := in.loadSettings(ctx)
+	if err != nil {
+		return fmt.Errorf("service settings: %w", err)
+	}
+	// Sans lui, GitLab repris après un avertissement perdait son mode économe.
+	req.economy = settings["gitlab"].Economy
 	warned := in.Warnings()
 	for _, m := range req.Modules {
 		if _, ok := warned[m.Name]; !ok {

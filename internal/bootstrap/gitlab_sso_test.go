@@ -237,7 +237,8 @@ func TestGitlabInstallsWithoutSSOWhenZitadelIsDownThenRetries(t *testing.T) {
 	in.phase = PhaseDone
 	in.retryWarned(context.Background(), req, in.runs)
 	after := rec.secrets["gitlab/gitlab-omnibus"]
-	if len(in.Warnings()) != 0 || !strings.HasPrefix(after["config"], before) || !strings.Contains(after["config"], "openid_connect") {
+	if len(in.Warnings()) != 0 || !strings.HasPrefix(after["config"], gitlabEconomy(before, false)) ||
+		!strings.Contains(after["config"], "openid_connect") || !strings.Contains(after["config"], gitlabEconomyStart) {
 		t.Errorf("warnings = %v, config = %q", in.Warnings(), after["config"])
 	}
 	if after["config.previous"] != before {

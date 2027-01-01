@@ -18,9 +18,12 @@ type measured struct {
 	requests map[string]float64
 	usages   map[string]Usage
 	err      error
+	// used: part of the memory of the cluster in use, in per cent.
+	used int64
 }
 
 func (m *measured) Requests(context.Context) (map[string]float64, error) { return m.requests, m.err }
+func (m *measured) ClusterMemory(context.Context) (int64, int64, error)  { return m.used, 100, nil }
 func (m *measured) Usages(context.Context) (map[string]Usage, error)     { return m.usages, nil }
 
 // watched is a platform with GitLab and Nexus in place, and a clock moved by the test.
@@ -69,6 +72,7 @@ func TestParseSettings(t *testing.T) {
 func TestAnUnusedServiceGoesToSleep(t *testing.T) {
 	c, in, pass := watched(t)
 	configure(t, in, "module=gitlab;idle=3600;economy=off")
+	configure(t, in, "module=nexus;idle=0;economy=off")
 	pass(0)
 	pass(59 * time.Minute)
 	if len(c.scaled) != 0 {
@@ -76,7 +80,7 @@ func TestAnUnusedServiceGoesToSleep(t *testing.T) {
 	}
 	pass(time.Minute)
 	if !slices.Equal(c.scaled, []string{"gitlab/devzone-gitlab=0"}) {
-		t.Fatalf("scaled = %v, want GitLab alone: Nexus has no automatic sleep", c.scaled)
+		t.Fatalf("scaled = %v, want GitLab alone: Nexus never sleeps", c.scaled)
 	}
 	if c.last["IngressRoute devzone-agent/devzone-wake-gitlab"] == "" {
 		t.Error("no waiting page in front of the sleeping service")
@@ -93,6 +97,7 @@ func TestAServiceInUseStaysAwake(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, in, pass := watched(t)
 			configure(t, in, "module=gitlab;idle=3600;economy=off")
+			configure(t, in, "module=nexus;idle=0;economy=off")
 			pass(0)
 			pass(50 * time.Minute)
 			use(c)
@@ -114,8 +119,11 @@ func TestAServiceInUseStaysAwake(t *testing.T) {
 			t.Errorf("scaled = %v", c.scaled)
 		}
 	})
-	t.Run("off by default", func(t *testing.T) {
-		c, _, pass := watched(t)
+	t.Run("never, chosen for each service", func(t *testing.T) {
+		c, in, pass := watched(t)
+		configure(t, in, "module=gitlab;idle=0;economy=off")
+		configure(t, in, "module=nexus;idle=0;economy=off")
+		c.used = 99
 		pass(0)
 		pass(maxIdle)
 		if len(c.scaled) != 0 {
@@ -191,6 +199,7 @@ func TestGitAndNpmWakeTheServiceToo(t *testing.T) {
 func TestTheEconomicalModeChangesGitlabAndNothingElse(t *testing.T) {
 	c, in, _ := watched(t)
 	config := func() string { return c.secrets["gitlab/gitlab-omnibus"]["config"] }
+	configure(t, in, "module=gitlab;idle=0;economy=off")
 	before, source := config(), c.last["Application argocd/devzone-gitlab"]
 	configure(t, in, "module=gitlab;idle=0;economy=on")
 	if got := c.last["Secret gitlab/gitlab-omnibus"]; !strings.Contains(got, "puma['worker_processes'] = 0") {
@@ -233,6 +242,7 @@ func TestARestartOfTheAgentKeepsTheDelay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, in, pass := watched(t)
 			configure(t, in, "module=gitlab;idle=3600;economy=off")
+			configure(t, in, "module=nexus;idle=0;economy=off")
 			pass(0)
 			pass(10 * time.Minute)
 			saved := c.last["ConfigMap argocd/"+activityConfigMap]

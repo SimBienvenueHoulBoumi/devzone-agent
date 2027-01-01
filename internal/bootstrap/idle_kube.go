@@ -115,3 +115,30 @@ func (k *Kube) Usages(ctx context.Context) (map[string]Usage, error) {
 	}
 	return out, nil
 }
+
+// ClusterMemory additionne la mémoire utilisée (metrics-server) et allouable des nœuds.
+func (k *Kube) ClusterMemory(ctx context.Context) (used, total int64, err error) {
+	metrics, err := k.dyn.Resource(nodeMetricsResource).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, 0, fmt.Errorf("memory of the cluster: %w", err)
+	}
+	nodes, err := k.dyn.Resource(nodeResource).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, 0, fmt.Errorf("memory of the cluster: %w", err)
+	}
+	measured := map[string]int64{}
+	for _, n := range metrics.Items {
+		memory, _, _ := unstructured.NestedString(n.Object, "usage", "memory")
+		if q, err := resource.ParseQuantity(memory); err == nil {
+			measured[n.GetName()] = q.Value()
+		}
+	}
+	for _, n := range nodes.Items {
+		memory, _, _ := unstructured.NestedString(n.Object, "status", "allocatable", "memory")
+		// Un nœud sans mesure (arrêté) ne compte pas : sa mémoire n'est pas disponible.
+		if q, err := resource.ParseQuantity(memory); err == nil && measured[n.GetName()] > 0 {
+			used, total = used+measured[n.GetName()], total+q.Value()
+		}
+	}
+	return used, total, nil
+}
