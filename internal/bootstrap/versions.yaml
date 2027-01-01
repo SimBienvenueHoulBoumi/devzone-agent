@@ -45,6 +45,7 @@ apps:
     fixed: "3.99.0"
     tried:
       - { tag: "3.99.3-ubi" }
+      - { tag: "3.99.2-ubi" }
     notes: "https://help.sonatype.com/en/release-notes.html"
     charts:
       "5.28.0": "3.98.3"
@@ -56,8 +57,8 @@ images:
   zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.35.0"
-  sentinel-web: "v0.47.0"
+  sentinel: "v0.36.0"
+  sentinel-web: "v0.48.0"
 # Plateforme locale (devzonectl up) : mêmes versions que infra-ansible.
 local:
   kubernetes: "v1.33.1"
