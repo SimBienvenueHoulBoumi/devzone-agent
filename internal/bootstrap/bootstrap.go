@@ -89,6 +89,8 @@ type Cluster interface {
 	DeleteApplication(ctx context.Context, name string) error
 	// ApplicationAsleep indique si l'Application est en veille ; found est faux si elle est absente ou en suppression.
 	ApplicationAsleep(ctx context.Context, name string) (asleep, found bool, err error)
+	// WakesOnVisit indique si une visite réveille cette Application en veille.
+	WakesOnVisit(ctx context.Context, name string) (bool, error)
 	// EnsureSyncOption ajoute une option de synchronisation à l'Application si elle manque.
 	EnsureSyncOption(ctx context.Context, name, option string) error
 	// ScaleStatefulSet règle le nombre de répliques ; sans effet si la charge est absente ou déjà réglée.
@@ -164,7 +166,8 @@ type Installer struct {
 	// domain : domaine en place, pour les messages de vie.
 	domain string
 	// doors : services dont les visites arrivent à l'agent ; waking : réveils demandés par une visite.
-	doors, waking map[string]bool
+	// held : services qu'un administrateur a mis en veille, que les visites ne réveillent pas.
+	doors, waking, held map[string]bool
 	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
 	zitadelService string
 

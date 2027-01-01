@@ -95,6 +95,7 @@ func TestAPublishedVersionIsInstalledAndKept(t *testing.T) {
 		}
 		if u.Step == StepCopying {
 			finishJob(rec, u.Job, JobState{Done: true})
+			rec.images = []string{"docker.io/gitlab/gitlab-ce:19.6.9-ce.0"}
 		}
 		advance(t, in, "gitlab")
 	}

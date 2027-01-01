@@ -41,6 +41,8 @@ type recorder struct {
 	ingress            map[string]string
 	// asleep: installed Applications, true for the sleeping ones.
 	asleep map[string]bool
+	// held: sleeping Applications that a visit must not wake up.
+	held map[string]bool
 	// syncOptions and stopped: what the standby asked for.
 	syncOptions, scaled []string
 	// noCertificates: cert-manager never issues what is requested.
@@ -200,6 +202,12 @@ func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool
 		found = true
 	}
 	return asleep, found, nil
+}
+
+func (r *recorder) WakesOnVisit(_ context.Context, name string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.held[name], nil
 }
 
 func (r *recorder) EnsureSyncOption(_ context.Context, name, option string) error {
@@ -363,7 +371,7 @@ func TestApplicationPinsTheChartAndSyncsAutomatically(t *testing.T) {
 	}
 	rev, _, _ := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
 	repo, _, _ := unstructured.NestedString(app.Object, "spec", "source", "repoURL")
-	if rev != "v1.21.3" || repo != "https://charts.jetstack.io" {
+	if rev != "v1.21.4" || repo != "https://charts.jetstack.io" {
 		t.Errorf("source = %s@%s", repo, rev)
 	}
 	crds, _, _ := unstructured.NestedBool(app.Object, "spec", "source", "helm", "valuesObject", "crds", "enabled")

@@ -35,7 +35,7 @@ func (p *Platform) cpus() int { return max(2, min(6, p.CPUs-2)) }
 
 // preflight vérifie la machine avant toute modification et donne tous les refus d'un coup. Pour une plateforme déjà
 // créée, la place et la mémoire sont acquises : seuls les moyens de la démarrer sont vérifiés.
-func (p *Platform) preflight(ctx context.Context, created bool) error {
+func (p *Platform) preflight(ctx context.Context, created bool, memoryErr error) error {
 	var problems []error
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf("  ✖ "+format, args...)) }
 
@@ -80,10 +80,10 @@ func (p *Platform) preflight(ctx context.Context, created bool) error {
 		if p.CPUs < minCPUs {
 			add("%d processors: devzone needs at least %d", p.CPUs, minCPUs)
 		}
-		if total, err := p.memoryTotalGB(ctx); err != nil {
-			add("cannot read the memory of this machine: %v", err)
-		} else if need := p.memoryGB() + hostReserveGB; total < need {
-			add("%d GB of memory: this choice needs %d GB (%d for devzone, %d for your system). Choose fewer services", total, need, p.memoryGB(), hostReserveGB)
+		if memoryErr != nil {
+			add("cannot read the memory of this machine: %v", memoryErr)
+		} else if need := p.neededGB() + hostReserveGB; p.totalGB < need {
+			add("%d GB of memory: this choice needs %d GB (%d for devzone, %d for your system). Choose fewer services", p.totalGB, need, p.neededGB(), hostReserveGB)
 		}
 		if free, err := p.diskFreeGB(ctx); err != nil {
 			add("cannot read the free disk space: %v", err)
