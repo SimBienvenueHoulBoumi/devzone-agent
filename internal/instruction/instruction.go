@@ -37,8 +37,12 @@ const (
 	ActionStandby = "standby"
 	// TypeStandby is the standby response type.
 	TypeStandby = "standby"
+	// ActionSettings asks to change the automatic sleep and the economical mode of one service (#297).
+	ActionSettings = "settings"
 	// ActionUpdate asks to move one service to the version the agent knows, or back to the previous one (#285).
 	ActionUpdate = "update"
+	// TypeSettings is the settings response type.
+	TypeSettings = "settings"
 	// TypeUpdate is the update response type.
 	TypeUpdate = "update"
 	// MaxParams bounds the signed parameters of an instruction.
@@ -134,7 +138,7 @@ func (v *Verifier) VerifyAt(ins Instruction, now time.Time) error {
 		return ErrInvalid
 	}
 	switch ins.Action {
-	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair, ActionStandby, ActionUpdate:
+	case ActionInventory, ActionBootstrap, ActionRemoveModule, ActionUpgrade, ActionRepair, ActionStandby, ActionUpdate, ActionSettings:
 	default:
 		return ErrUnsupportedAction
 	}

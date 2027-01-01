@@ -1,0 +1,262 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// measured is a cluster whose activity is set by the test.
+type measured struct {
+	*recorder
+	requests map[string]float64
+	usages   map[string]Usage
+	err      error
+}
+
+func (m *measured) Requests(context.Context) (map[string]float64, error) { return m.requests, m.err }
+func (m *measured) Usages(context.Context) (map[string]Usage, error)     { return m.usages, nil }
+
+// watched is a platform with GitLab and Nexus in place, and a clock moved by the test.
+func watched(t *testing.T) (*measured, *Installer, func(time.Duration)) {
+	t.Helper()
+	rec, _, in, _ := installed(t)
+	rec.scaled = nil
+	c := &measured{recorder: rec, requests: map[string]float64{"gitlab-devzone-gitlab-80@kubernetes": 5, "nexus-x": 1}, usages: map[string]Usage{}}
+	in.cluster = c
+	now := time.Now()
+	in.now = func() time.Time { return now }
+	return c, in, func(d time.Duration) {
+		t.Helper()
+		now = now.Add(d)
+		if _, err := in.watchStandby(context.Background(), slog.New(slog.DiscardHandler)); err != nil && c.err == nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func configure(t *testing.T, in *Installer, params string) {
+	t.Helper()
+	m, s, err := ParseSettings(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Configure(context.Background(), m, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseSettings(t *testing.T) {
+	m, s, err := ParseSettings("module=gitlab;idle=7200;economy=on")
+	if err != nil || m.Name != "gitlab" || s.Idle != 2*time.Hour || !s.Economy {
+		t.Fatalf("%s %+v %v", m.Name, s, err)
+	}
+	for _, bad := range []string{"", "module=gitlab", "module=gitlab;idle=7200", "module=gitlab;idle=60;economy=on", "module=gitlab;idle=-7200;economy=on",
+		"module=gitlab;idle=99999999;economy=on", "module=gitlab;idle=7200;economy=max", "module=zitadel;idle=7200;economy=off",
+		"module=gitlab;economy=on;idle=7200", "module=gitlab;7200;on"} {
+		if _, _, err := ParseSettings(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestAnUnusedServiceGoesToSleep(t *testing.T) {
+	c, in, pass := watched(t)
+	configure(t, in, "module=gitlab;idle=3600;economy=off")
+	pass(0)
+	pass(59 * time.Minute)
+	if len(c.scaled) != 0 {
+		t.Fatalf("stopped too early: %v", c.scaled)
+	}
+	pass(time.Minute)
+	if !slices.Equal(c.scaled, []string{"gitlab/devzone-gitlab=0"}) {
+		t.Fatalf("scaled = %v, want GitLab alone: Nexus has no automatic sleep", c.scaled)
+	}
+	if c.last["IngressRoute devzone-agent/devzone-wake-gitlab"] == "" {
+		t.Error("no waiting page in front of the sleeping service")
+	}
+}
+
+func TestAServiceInUseStaysAwake(t *testing.T) {
+	for name, use := range map[string]func(*measured){
+		"visited":             func(c *measured) { c.requests["gitlab-devzone-gitlab-80@kubernetes"]++ },
+		"traefik restarted":   func(c *measured) { c.requests["gitlab-devzone-gitlab-80@kubernetes"] = 0 },
+		"working by itself":   func(c *measured) { c.usages["gitlab"] = Usage{CPUMilli: workingCPU} },
+		"activity unreadable": func(c *measured) { c.err = errors.New("no traefik") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, in, pass := watched(t)
+			configure(t, in, "module=gitlab;idle=3600;economy=off")
+			pass(0)
+			pass(50 * time.Minute)
+			use(c)
+			pass(10 * time.Minute)
+			pass(0)
+			if len(c.scaled) != 0 {
+				t.Errorf("scaled = %v", c.scaled)
+			}
+		})
+	}
+	t.Run("another operation", func(t *testing.T) {
+		c, in, pass := watched(t)
+		configure(t, in, "module=gitlab;idle=3600;economy=off")
+		pass(0)
+		in.work.Lock()
+		pass(2 * time.Hour)
+		in.work.Unlock()
+		if len(c.scaled) != 0 {
+			t.Errorf("scaled = %v", c.scaled)
+		}
+	})
+	t.Run("off by default", func(t *testing.T) {
+		c, _, pass := watched(t)
+		pass(0)
+		pass(maxIdle)
+		if len(c.scaled) != 0 {
+			t.Errorf("scaled = %v", c.scaled)
+		}
+	})
+}
+
+func TestAVisitWakesTheService(t *testing.T) {
+	c, in, pass := watched(t)
+	c.asleep = map[string]bool{"devzone-gitlab": true}
+	pass(0)
+	ctx := context.Background()
+	door := in.Door(ctx, func(context.Context) bool { return true }, slog.New(slog.DiscardHandler))
+	visit := func(host string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+"/group/project", nil)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, r)
+		return w
+	}
+	woken := func() bool {
+		for range 50 {
+			in.mu.Lock()
+			busy := in.waking["gitlab"]
+			in.mu.Unlock()
+			if !busy {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return slices.Contains(c.scaled, "gitlab/devzone-gitlab=1")
+	}
+	visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "cors"})
+	visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Purpose": "prefetch"})
+	visit("nexus.example.org", nil)
+	if woken() {
+		t.Fatal("woken up by a tab left open, a page loaded in advance or another service")
+	}
+	w := visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "navigate", "Accept": "text/html", "Accept-Language": "fr-FR"})
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Refresh") == "" || !strings.Contains(w.Body.String(), "GitLab démarre") {
+		t.Errorf("%d %v %s", w.Code, w.Header(), w.Body)
+	}
+	if !woken() {
+		t.Fatal("a visit did not wake GitLab")
+	}
+	// Until it answers, the waiting page stays; then its visits go back to it.
+	c.asleep, c.notRunning = nil, true
+	pass(0)
+	if !in.doorOpen("gitlab") {
+		t.Error("the waiting page left before GitLab was ready")
+	}
+	c.notRunning = false
+	pass(0)
+	if in.doorOpen("gitlab") || c.last["IngressRoute devzone-agent/devzone-wake-gitlab"] != "" {
+		t.Error("the waiting page is still in front of GitLab")
+	}
+}
+
+func TestGitAndNpmWakeTheServiceToo(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://gitlab.example.org/a.git/info/refs", nil)
+	if !wakes(r) {
+		t.Error("a client that is not a browser does not wake the service")
+	}
+}
+
+func TestTheEconomicalModeChangesGitlabAndNothingElse(t *testing.T) {
+	c, in, _ := watched(t)
+	config := func() string { return c.secrets["gitlab/gitlab-omnibus"]["config"] }
+	before, source := config(), c.last["Application argocd/devzone-gitlab"]
+	configure(t, in, "module=gitlab;idle=0;economy=on")
+	if got := c.last["Secret gitlab/gitlab-omnibus"]; !strings.Contains(got, "puma['worker_processes'] = 0") {
+		t.Errorf("secret = %s", got)
+	}
+	if got := c.last["Application argocd/devzone-gitlab"]; got == source || !strings.Contains(got, economyAnnotation) {
+		t.Error("GitLab is not restarted with its new settings")
+	}
+	if gitlabEconomy(gitlabEconomy(before, true), false) != before || gitlabEconomy(gitlabEconomy(before, true), true) != gitlabEconomy(before, true) {
+		t.Error("the settings do not come back as they were")
+	}
+	nexus, _ := lookup("nexus")
+	if err := in.Configure(context.Background(), nexus, ServiceSettings{Economy: true}); !errors.Is(err, ErrNoSetting) {
+		t.Errorf("nexus: %v", err)
+	}
+}
+
+func TestParseRequests(t *testing.T) {
+	out := map[string]float64{}
+	err := parseRequests(strings.NewReader(`# HELP x
+traefik_entrypoint_requests_total{code="200",entrypoint="web"} 9
+traefik_service_requests_total{code="200",method="GET",protocol="http",service="gitlab-devzone-gitlab-80@kubernetes"} 601
+traefik_service_requests_total{code="302",method="GET",protocol="http",service="gitlab-devzone-gitlab-80@kubernetes"} 1.9e+01
+`), out)
+	if err != nil || sumRequests(out, "gitlab") != 620 || sumRequests(out, "nexus") != 0 {
+		t.Errorf("%v %v", out, err)
+	}
+	if err := parseRequests(strings.NewReader(requestsMetric+"broken\n"), out); err == nil {
+		t.Error("a line that cannot be read was ignored")
+	}
+}
+
+// Updating the agent every day must not keep an unused service awake for ever.
+func TestARestartOfTheAgentKeepsTheDelay(t *testing.T) {
+	for name, tt := range map[string]struct {
+		visits float64
+		want   int
+	}{"still unused": {0, 1}, "visited meanwhile": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			c, in, pass := watched(t)
+			configure(t, in, "module=gitlab;idle=3600;economy=off")
+			pass(0)
+			pass(10 * time.Minute)
+			saved := c.last["ConfigMap argocd/"+activityConfigMap]
+			if saved == "" {
+				t.Fatal("the last activity is not kept")
+			}
+			pass(10 * time.Minute)
+			if c.last["ConfigMap argocd/"+activityConfigMap] != saved {
+				t.Error("written again without any change")
+			}
+			// Another agent starts on the same cluster.
+			c.requests["gitlab-devzone-gitlab-80@kubernetes"] += tt.visits
+			in.activities, in.savedActivity = nil, nil
+			pass(45 * time.Minute)
+			if len(c.scaled) != tt.want {
+				t.Errorf("scaled = %v", c.scaled)
+			}
+		})
+	}
+}
+
+// A new optional service says how its memory is managed: it sleeps, or there is a reason not to.
+func TestEveryOptionalServiceManagesItsMemory(t *testing.T) {
+	for _, d := range descriptions {
+		_, on := alwaysOn[d.Name]
+		if sleeps := standbyWorkloads[d.Name][1] != ""; d.Offered && sleeps == on {
+			t.Errorf("%s: add it to standbyWorkloads, or to alwaysOn with the reason", d.Name)
+		}
+	}
+}

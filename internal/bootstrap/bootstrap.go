@@ -94,6 +94,8 @@ type Cluster interface {
 	DeleteMiddleware(ctx context.Context, namespace, name string) error
 	// ServiceIP renvoie l'adresse ClusterIP d'un Service ; vide s'il est absent ou sans adresse.
 	ServiceIP(ctx context.Context, namespace, name string) (string, error)
+	// DeleteIngressRoute supprime une IngressRoute Traefik ; absente, ce n'est pas une erreur.
+	DeleteIngressRoute(ctx context.Context, namespace, name string) error
 	// IngressMiddlewares renvoie les middlewares Traefik d'un Ingress ; vide s'il est absent ou n'en a pas.
 	IngressMiddlewares(ctx context.Context, namespace, name string) (string, error)
 	// Volumes liste les volumes demandés dans le namespace, sauf celui des copies.
@@ -139,6 +141,8 @@ type Installer struct {
 	work sync.Mutex
 	// wake réveille KeepServices après une demande d'effacement.
 	wake chan struct{}
+	// visited réveille KeepStandby quand une visite relance un service.
+	visited chan struct{}
 
 	mu sync.Mutex
 	// cancelUpkeep interrompt le passage d'entretien en cours : une demande de l'administrateur passe avant.
@@ -148,6 +152,14 @@ type Installer struct {
 	erasing []string
 	// updates : mises à jour de service, en cours ou passées, par module.
 	updates map[string]serviceUpdate
+	// settings : réglages des services ; usages : mesures par namespace ; activities : dernière activité par module.
+	settings   map[string]ServiceSettings
+	usages     map[string]Usage
+	activities map[string]activity
+	// savedActivity : ce que le cluster garde des activités ; KeepStandby seul y touche.
+	savedActivity map[string]string
+	// doors : services dont les visites arrivent à l'agent ; waking : réveils demandés par une visite.
+	doors, waking map[string]bool
 	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
 	zitadelService string
 
@@ -164,7 +176,7 @@ type Installer struct {
 
 // NewInstaller retourne un Installer qui agit sur cluster.
 func NewInstaller(cluster Cluster) *Installer {
-	in := &Installer{cluster: cluster, sleep: time.Sleep, now: time.Now, wake: make(chan struct{}, 1)}
+	in := &Installer{cluster: cluster, sleep: time.Sleep, now: time.Now, wake: make(chan struct{}, 1), visited: make(chan struct{}, 1)}
 	in.zitadel = newZitadelHTTPVia(func(context.Context) (string, error) {
 		in.mu.Lock()
 		defer in.mu.Unlock()
@@ -331,6 +343,11 @@ func (in *Installer) Run(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
+	settings, err := in.loadSettings(ctx)
+	if err != nil {
+		return fmt.Errorf("service settings: %w", err)
+	}
+	req.economy = settings["gitlab"].Economy
 	in.setZitadelService(req.ZitadelService)
 	in.setPhase(PhaseApplying)
 	in.overrides = map[string]func(Request) map[string]any{}
