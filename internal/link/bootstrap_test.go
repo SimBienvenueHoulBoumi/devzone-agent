@@ -15,8 +15,10 @@ import (
 type fakeBase struct {
 	allowed bool
 	busy    bool
-	started [][]string
-	removed []string
+	// startErr: failure of the next installation.
+	startErr error
+	started  [][]string
+	removed  []string
 	// erased: the last removal erases the data. shared: the namespace holds something else.
 	erased, shared bool
 	// standby: modules put to sleep (true) or woken up (false).
@@ -65,6 +67,9 @@ func (f *fakeBase) Status(context.Context) *bootstrap.Status {
 }
 func (f *fakeBase) Allowed(context.Context) bool { return f.allowed }
 func (f *fakeBase) Start(_ context.Context, req bootstrap.Request) error {
+	if f.startErr != nil {
+		return f.startErr
+	}
 	if f.busy {
 		return errors.New("busy")
 	}
@@ -90,6 +95,7 @@ func TestBootstrapAnswer(t *testing.T) {
 		{"refused without a dependency", &fakeBase{allowed: true}, "modules=nexus;domain=example.org", false, "invalid_modules"},
 		{"refused with an invalid domain", &fakeBase{allowed: true}, "modules=traefik;domain=Evil_Domain", false, "invalid_modules"},
 		{"refused while running", &fakeBase{allowed: true, busy: true}, "modules=traefik", false, "busy"},
+		{"refused with another domain", &fakeBase{allowed: true, startErr: bootstrap.ErrDomainLocked}, "modules=traefik;domain=other.org", false, "domain_locked"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

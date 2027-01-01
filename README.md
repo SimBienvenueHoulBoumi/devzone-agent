@@ -64,7 +64,8 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
 - **Instruction `bootstrap`** : signée comme les autres, ses paramètres
   (`modules=traefik,harbor`) sont inclus dans la signature (dernière ligne). L'agent
   répond `{"type":"bootstrap","nonce","accepted"}` ou un refus : `not_allowed`
-  (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours).
+  (pas d'opt-in), `invalid_modules` (hors catalogue), `busy` (installation en cours),
+  `domain_locked` (les services en place ont un autre domaine : ils changeraient tous d'adresse).
 - **Instruction `upgrade`** : paramètre signé `version=vX.Y.Z` ; l'agent change seulement le tag de sa propre image
   (même registre, paquet hors ligne compris) et redémarre. Droits : `get` et `patch` sur le seul déploiement
   `devzone-agent`. Refus : `invalid_version`, `failed`. Une mise à jour ne se lance que depuis la console.

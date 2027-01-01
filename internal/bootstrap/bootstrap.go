@@ -60,6 +60,9 @@ const (
 // ErrBusy : une installation est déjà en cours.
 var ErrBusy = errors.New("bootstrap already running")
 
+// ErrDomainLocked : les services en place ont un autre domaine.
+var ErrDomainLocked = errors.New("the installed services have another domain")
+
 // Cluster est ce dont l'installation a besoin, sous le compte devzone-installer.
 type Cluster interface {
 	// EnsureNamespace crée le namespace s'il manque.
@@ -158,6 +161,8 @@ type Installer struct {
 	activities map[string]activity
 	// savedActivity : ce que le cluster garde des activités ; KeepStandby seul y touche.
 	savedActivity map[string]string
+	// domain : domaine en place, pour les messages de vie.
+	domain string
 	// doors : services dont les visites arrivent à l'agent ; waking : réveils demandés par une visite.
 	doors, waking map[string]bool
 	// zitadelService : Service de Zitadel (adopté ou, vide, celui de devzone).
@@ -223,6 +228,12 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 	}
 	if updating, err := in.updating(ctx); err != nil || updating {
 		return errors.Join(err, busyIf(updating))
+	}
+	// Pourquoi refuser : tous les services changeraient d'adresse, et leur connexion ne marcherait plus.
+	if domain, err := in.installedDomain(ctx); err != nil {
+		return err
+	} else if domain != "" && req.Domain != "" && req.Domain != domain {
+		return ErrDomainLocked
 	}
 	in.mu.Lock()
 	if in.phase == PhaseInstalling || in.phase == PhaseApplying {
