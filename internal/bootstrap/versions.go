@@ -19,12 +19,20 @@ type pinnedVersions struct {
 		Digest string `json:"digest"`
 	} `json:"argocd"`
 	Modules map[string]string `json:"modules"`
+	// Hold : versions laissées de côté, par module.
+	Hold map[string]Hold `json:"hold"`
 	// Revision : numéro de la liste des versions essayées.
 	Revision int               `json:"revision"`
 	Apps     map[string]App    `json:"apps"`
 	Console  map[string]string `json:"console"`
 	Images   map[string]string `json:"images"`
 	Local    map[string]string `json:"local"`
+}
+
+// Hold : première version laissée de côté, et la raison.
+type Hold struct {
+	From string `json:"from"`
+	Why  string `json:"why"`
 }
 
 // App : logiciel dont la version ne suit pas celle de son chart (champs décrits dans versions.yaml).
@@ -55,6 +63,9 @@ func pinned(module string) string {
 	}
 	return v
 }
+
+// Holds renvoie les versions laissées de côté, par module (outils du dépôt).
+func Holds() map[string]Hold { return maps.Clone(versions.Hold) }
 
 // Apps renvoie les logiciels épinglés hors de leur chart, par module (outils du dépôt).
 func Apps() map[string]App { return maps.Clone(versions.Apps) }
