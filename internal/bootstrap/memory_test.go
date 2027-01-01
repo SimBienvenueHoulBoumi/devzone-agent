@@ -140,6 +140,19 @@ func TestTheEconomicalModeWaitsForTheSleep(t *testing.T) {
 	if !in.settings["gitlab"].Economy {
 		t.Error("not reported")
 	}
+	// Taken out of this mode, then given back to the policy: the next sleep applies it again.
+	c.asleep = nil
+	configure(t, in, "module=gitlab;idle=0;economy=off")
+	configure(t, in, "module=gitlab;idle=auto;economy=auto")
+	pass(time.Minute)
+	if economical() {
+		t.Fatal("changed while GitLab was in use")
+	}
+	c.asleep = map[string]bool{"devzone-gitlab": true}
+	pass(time.Minute)
+	if !economical() {
+		t.Error("not applied during the next sleep")
+	}
 }
 
 func TestANewGitlabIsEconomical(t *testing.T) {

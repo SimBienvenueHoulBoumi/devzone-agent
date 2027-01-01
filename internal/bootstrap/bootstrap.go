@@ -162,7 +162,8 @@ type Installer struct {
 	usages     map[string]Usage
 	activities map[string]activity
 	// policy : gestion automatique de la mémoire, lue dans le cluster (policyRead) ; memoryUsed et memoryTotal : mémoire
-	// du cluster ; economized : services passés en mode économe pendant leur veille.
+	// du cluster ; economized : services passés en mode économe pendant leur
+	// veille en cours, pour ne pas recommencer à chaque mesure.
 	policy                  MemoryPolicy
 	policyRead              bool
 	memoryUsed, memoryTotal int64

@@ -330,6 +330,9 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 			continue
 		}
 		in.setHeld(module, false)
+		in.mu.Lock()
+		delete(in.economized, module)
+		in.mu.Unlock()
 		ready, err := in.cluster.WorkloadReady(ctx, w[0], w[1])
 		if err != nil {
 			errs = append(errs, err)
