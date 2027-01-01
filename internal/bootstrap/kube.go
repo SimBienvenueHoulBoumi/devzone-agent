@@ -37,20 +37,22 @@ const (
 )
 
 var (
-	crdResource         = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	appResource         = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
-	deploymentResource  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	statefulSetResource = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
-	secretResource      = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
-	ingressResource     = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
-	configMapResource   = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
-	serviceResource     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
-	namespaceResource   = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
-	databaseResource    = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
-	claimResource       = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
-	podResource         = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
-	jobResource         = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
-	middlewareResource  = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
+	crdResource          = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	appResource          = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	deploymentResource   = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	statefulSetResource  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	secretResource       = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	ingressResource      = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
+	configMapResource    = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	serviceResource      = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	namespaceResource    = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	databaseResource     = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
+	claimResource        = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+	podResource          = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	jobResource          = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+	middlewareResource   = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
+	ingressRouteResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
+	podMetricsResource   = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -506,6 +508,15 @@ func (k *Kube) DeleteMiddleware(ctx context.Context, namespace, name string) err
 	return err
 }
 
+// DeleteIngressRoute supprime une IngressRoute Traefik ; NotFound est ignoré (idempotent).
+func (k *Kube) DeleteIngressRoute(ctx context.Context, namespace, name string) error {
+	err := k.dyn.Resource(ingressRouteResource).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // SyncExternal : état de synchronisation d'un module installé hors devzone (pas d'Application Argo CD).
 const SyncExternal = "External"
 
@@ -523,6 +534,14 @@ type ModuleStatus struct {
 	// Asleep : module en veille, arrêté à la demande d'un administrateur. CanSleep : il peut l'être.
 	Asleep   bool `json:"asleep,omitempty"`
 	CanSleep bool `json:"canSleep,omitempty"`
+	// Memory : mémoire utilisée, en octets. IdleSince : aucune activité vue depuis (RFC 3339) ; absente, pas encore mesurée.
+	Memory    int64  `json:"memory,omitempty"`
+	IdleSince string `json:"idleSince,omitempty"`
+	// IdleAfter : délai sans activité avant la veille, en secondes ; zéro, jamais ; absent, réglage inconnu de l'agent.
+	IdleAfter *int64 `json:"idleAfter,omitempty"`
+	// Economy : mode économe choisi ; CanEconomize : le service en a un.
+	Economy      bool `json:"economy,omitempty"`
+	CanEconomize bool `json:"canEconomize,omitempty"`
 	// Removing : module en cours de retrait, ou dont les données s'effacent. Erasable : ses données peuvent être effacées.
 	Removing bool `json:"removing,omitempty"`
 	Erasable bool `json:"erasable,omitempty"`
@@ -667,18 +686,47 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		if len(choices) > 0 {
 			available = choices[0]
 		}
-		st.Modules = append(st.Modules, ModuleStatus{Name: name, Sync: sync, Health: health,
+		module := ModuleStatus{Name: name, Sync: sync, Health: health,
 			Message: shortMessage(firstNonEmpty(healthCause(app.Object, health), firstNonEmpty(notices[name], warnings[name]))), URL: moduleURL(app.Object),
 			Version: current, Available: available, Choices: choices, Security: available != "" && tried.flawed(name, current),
 			Update: updates[name].status(), Previous: updates[name].previous(),
 			// Arrêté le temps d'une mise à jour, le service n'est pas en veille.
 			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "",
-			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""})
+			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""}
+		r.addUsage(&module)
+		st.Modules = append(st.Modules, module)
 	}
 	if st.Phase == PhaseIdle && len(st.Modules) > 0 {
 		st.Phase = PhaseDone
 	}
 	return st
+}
+
+// addUsage ajoute la mémoire d'un service et ses réglages de veille. Les autres modules partagent leur namespace, ou
+// n'en ont pas l'usage.
+func (r *Reporter) addUsage(st *ModuleStatus) {
+	m, known := lookup(st.Name)
+	if !known || (!erasable(st.Name) && st.Name != "zitadel") {
+		return
+	}
+	s, memory, idleSince := r.installer.standbyState(st.Name, m.Namespace)
+	st.Memory = memory
+	if !st.CanSleep {
+		return
+	}
+	seconds := int64(s.Idle / time.Second)
+	st.IdleAfter, st.Economy, st.CanEconomize = &seconds, s.Economy, canEconomize(st.Name)
+	if !idleSince.IsZero() {
+		st.IdleSince = idleSince.UTC().Format(time.RFC3339)
+	}
+}
+
+// Configure enregistre les réglages d'un service ; sans Installer, rien ne peut l'être.
+func (r *Reporter) Configure(ctx context.Context, m Module, s ServiceSettings) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.Configure(ctx, m, s)
 }
 
 func firstNonEmpty(a, b string) string {

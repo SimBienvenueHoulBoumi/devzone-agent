@@ -150,10 +150,14 @@ func (in *Installer) gitlabConfig(ctx context.Context, req Request, dbPassword s
 	current, err := in.ensureSecret(ctx, secretSpec{gitlabNamespace, gitlabConfigSecret, "Opaque", fixed(map[string]string{
 		"config": gitlabOmnibusConfig(req, dbPassword, oidc),
 	})})
-	if err != nil || oidc == nil {
+	if err != nil {
 		return err
 	}
-	updated := replaceGitlabSignIn(current["config"], gitlabSignInBlock(req, oidc))
+	updated := current["config"]
+	if oidc != nil {
+		updated = replaceGitlabSignIn(updated, gitlabSignInBlock(req, oidc))
+	}
+	updated = gitlabEconomy(updated, req.economy)
 	if updated == current["config"] {
 		return nil
 	}
@@ -162,6 +166,28 @@ func (in *Installer) gitlabConfig(ctx context.Context, req Request, dbPassword s
 		"metadata":   map[string]any{"name": gitlabConfigSecret, "namespace": gitlabNamespace, "labels": map[string]any{ManagedLabel: "true"}},
 		"stringData": map[string]any{"config": updated, "config.previous": current["config"]},
 	}})
+}
+
+// Bornes du mode économe dans gitlab.rb. En fin de fichier : la dernière valeur d'un réglage l'emporte.
+const gitlabEconomyStart, gitlabEconomyEnd = "# devzone: economy\n", "# devzone: end of economy\n"
+
+// gitlabEconomy pose ou retire le mode économe : réglages de GitLab pour les petites machines
+// (https://docs.gitlab.com/omnibus/settings/memory_constrained_envs/).
+func gitlabEconomy(config string, on bool) string {
+	if start := strings.Index(config, gitlabEconomyStart); start >= 0 {
+		if end := strings.Index(config[start:], gitlabEconomyEnd); end >= 0 {
+			config = config[:start] + config[start+end+len(gitlabEconomyEnd):]
+		}
+	}
+	if !on {
+		return config
+	}
+	return strings.TrimRight(config, "\n") + "\n" + gitlabEconomyStart + strings.Join([]string{
+		"puma['worker_processes'] = 0",
+		"sidekiq['concurrency'] = 5",
+		"gitlab_rails['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000' }",
+		"gitaly['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000', 'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2' }",
+	}, "\n") + "\n" + gitlabEconomyEnd
 }
 
 // Bornes du bloc de connexion dans gitlab.rb, tel que gitlabSignInBlock l'écrit.
@@ -406,6 +432,9 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 			},
 		}},
 	}
+	if req.economy {
+		controller["pod"] = map[string]any{"annotations": map[string]any{economyAnnotation: "on"}}
+	}
 	persistence := map[string]any{
 		"logs": map[string]any{"type": "emptyDir", "globalMounts": []any{map[string]any{"path": "/var/log/gitlab"}}},
 		"shm": map[string]any{
@@ -414,12 +443,16 @@ func gitlabValuesWith(req Request, oidc *gitlabOIDC) map[string]any {
 		},
 	}
 	if oidc != nil {
-		controller["pod"] = map[string]any{
+		pod := map[string]any{
 			"hostAliases": []any{map[string]any{"ip": oidc.TraefikIP, "hostnames": []any{req.Host("zitadel")}}},
 			// Pourquoi : la configuration est lue dans une variable d'environnement ; sans cette empreinte, un pod
 			// déjà lancé garderait l'ancienne.
 			"annotations": map[string]any{signInAnnotation: fmt.Sprintf("%x", sha256.Sum256([]byte(gitlabSignInBlock(req, oidc))))},
 		}
+		if req.economy {
+			pod["annotations"].(map[string]any)[economyAnnotation] = "on"
+		}
+		controller["pod"] = pod
 		// Pourquoi attendre : cert-manager émet le certificat après l'ingress, donc après la création du pod. Une
 		// autorité publique ne donne pas de ca.crt : rien à copier. Au bout de 5 min, GitLab démarre quand même.
 		controller["initContainers"] = map[string]any{"trusted-certs": map[string]any{

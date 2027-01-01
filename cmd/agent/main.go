@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -136,6 +137,17 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	go installer.KeepAccess(ctx, base.Allowed, logger)
 	// Services : effacements demandés, et réglages remis en place.
 	go installer.KeepServices(ctx, base.Allowed, logger)
+	// Veille : les services inutiles s'endorment, une visite les réveille.
+	go installer.KeepStandby(ctx, base.Allowed, logger)
+	door := &http.Server{Addr: fmt.Sprintf(":%d", bootstrap.DoorPort), Handler: installer.Door(ctx, base.Allowed, logger),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
+	go func() {
+		// Sans cette page, la veille fonctionne encore : le réveil se demande dans la console.
+		if err := door.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			logger.Warn("waiting page not served", "err", err)
+		}
+	}()
+	defer door.Close()
 	if cfg.UpdateCheck {
 		go online.Keep(ctx, online.URL, installer.SetTried, logger)
 	}

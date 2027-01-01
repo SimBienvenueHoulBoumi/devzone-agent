@@ -185,6 +185,13 @@ func (r *recorder) DeleteMiddleware(_ context.Context, namespace, name string) e
 	return nil
 }
 
+func (r *recorder) DeleteIngressRoute(_ context.Context, namespace, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.last, "IngressRoute "+namespace+"/"+name)
+	return nil
+}
+
 func (r *recorder) ApplicationAsleep(_ context.Context, name string) (bool, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
