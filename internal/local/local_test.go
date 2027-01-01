@@ -510,3 +510,25 @@ func TestAnnounceCreatesThenReplaces(t *testing.T) {
 		}
 	}
 }
+
+func TestTheClusterLeavesRoomForAService(t *testing.T) {
+	for name, tc := range map[string]struct {
+		total, chosen int
+		modules       []string
+		want          int
+	}{
+		"16 GB machine":       {total: 16, want: 8},
+		"16 GB with GitLab":   {total: 16, modules: []string{"gitlab"}, want: 11},
+		"small machine":       {total: 10, want: 6},
+		"32 GB machine":       {total: 32, want: 16},
+		"large machine":       {total: 128, want: 16},
+		"chosen by the user":  {total: 32, chosen: 7, want: 7},
+		"unreadable machine":  {total: 0, want: 6},
+		"more than half used": {total: 24, modules: []string{"gitlab", "nexus", "monitoring"}, want: 16},
+	} {
+		p := &Platform{totalGB: tc.total, MemoryGB: tc.chosen, Modules: tc.modules}
+		if got := p.memoryGB(); got != tc.want {
+			t.Errorf("%s: %d GB, want %d", name, got, tc.want)
+		}
+	}
+}

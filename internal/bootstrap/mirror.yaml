@@ -3,7 +3,7 @@
 cert-manager:
   values:
     imageRegistry: devzone.mirror.invalid/quay.io
-  version: v1.21.3
+  version: v1.21.4
 cloudnative-pg:
   values:
     image:
@@ -17,7 +17,7 @@ gitlab:
           gitlab:
             image:
               repository: devzone.mirror.invalid/docker.io/gitlab/gitlab-ce
-  version: 5.4.0
+  version: 5.5.2
 harbor:
   values:
     core:
@@ -209,7 +209,7 @@ monitoring:
         image:
           registry: devzone.mirror.invalid/quay.io
           repository: thanos/thanos
-  version: 96.9.5
+  version: 97.3.1
 nexus:
   values:
     bashImage:
@@ -250,7 +250,7 @@ traefik:
     image:
       registry: devzone.mirror.invalid/docker.io
       repository: library/traefik
-  version: 43.2.0
+  version: 43.4.0
 zitadel:
   values:
     image:

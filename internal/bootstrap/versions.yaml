@@ -3,11 +3,11 @@
 argocd:
   repo: "https://argoproj.github.io/argo-helm"
   # Chart argo-cd rendu dans manifests/argocd.yaml par tools/render-argocd.sh (relancer le script après un changement).
-  chart: "10.20.9"
-  digest: "4846e5bd8707a226d486056bd022e3bb771f1fbd9aebc98e34f74516f76423e8"
+  chart: "10.21.2"
+  digest: "1ad015a37b4aae9baa6062b7f425e809d75508baae5174c55cbb99ab90517975"
 modules:
-  traefik: "43.2.0"
-  cert-manager: "v1.21.3"
+  traefik: "43.4.0"
+  cert-manager: "v1.21.4"
   cloudnative-pg: "0.30.0"
   kyverno: "3.10.0"
   harbor: "1.20.0"
@@ -15,10 +15,14 @@ modules:
   # Chart oauth2-proxy du module sso.
   sso: "10.7.4"
   nexus: "5.28.0"
-  monitoring: "96.9.5"
-  gitlab: "5.4.0"
+  monitoring: "97.3.1"
+  gitlab: "5.5.2"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.4.2"
+# Versions laissées de côté : le contrôle quotidien (tools/check-versions) ne propose rien à partir de « from ».
+# À retirer dès que la raison tombe.
+hold:
+  cert-manager: { from: "1.22.0", why: "1.22 supports Kubernetes 1.34 and later, devzone runs 1.33" }
 # Logiciels dont la version ne suit pas celle du chart. Tout ce qui change avec eux est ici, rien n'est écrit dans le code :
 #   image  : dépôt de l'image, sur Docker Hub ;
 #   tag    : étiquette installée ;
@@ -29,13 +33,14 @@ modules:
 #   charts : version livrée par un chart installé avant que l'étiquette soit épinglée ici.
 # revision : à augmenter à chaque changement de fixed ou de tried ; la liste est publiée en ligne, signée, et les agents
 # en place refusent une liste plus ancienne que la dernière qu'ils ont lue.
-revision: 1
+revision: 2
 apps:
   gitlab:
     image: "gitlab/gitlab-ce"
-    tag: "19.6.4-ce.0"
+    tag: "19.7.0-ce.0"
     fixed: "19.6.4"
     tried:
+      - { tag: "19.7.0-ce.0", from: "19.5.0" }
       - { tag: "19.6.4-ce.0", from: "19.5.0" }
     notes: "https://about.gitlab.com/releases/categories/releases/"
   nexus:
