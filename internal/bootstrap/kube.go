@@ -53,6 +53,8 @@ var (
 	middlewareResource   = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
 	ingressRouteResource = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
 	podMetricsResource   = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
+	nodeResource         = schema.GroupVersionResource{Version: "v1", Resource: "nodes"}
+	nodeMetricsResource  = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}
 )
 
 // Kube est le Cluster réel : il agit sous le compte devzone-installer, par impersonation.
@@ -553,6 +555,8 @@ type ModuleStatus struct {
 	IdleSince string `json:"idleSince,omitempty"`
 	// IdleAfter : délai sans activité avant la veille, en secondes ; zéro, jamais ; absent, réglage inconnu de l'agent.
 	IdleAfter *int64 `json:"idleAfter,omitempty"`
+	// Automatic : personne n'a réglé ce service, il suit la gestion automatique de la mémoire.
+	Automatic bool `json:"automatic,omitempty"`
 	// Economy : mode économe choisi ; CanEconomize : le service en a un.
 	Economy      bool `json:"economy,omitempty"`
 	CanEconomize bool `json:"canEconomize,omitempty"`
@@ -601,6 +605,8 @@ type Status struct {
 	Catalog []Description `json:"catalog,omitempty"`
 	// Domain : domaine des services en place ; une installation ne peut plus en changer.
 	Domain string `json:"domain,omitempty"`
+	// Memory : mémoire du cluster et gestion choisie ; absente, pas encore lue.
+	Memory *MemoryStatus `json:"memory,omitempty"`
 }
 
 // Reporter lit l'état du socle avec le compte de l'agent (lecture seule) et la phase de l'Installer.
@@ -652,6 +658,7 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		external = r.installer.External()
 		warnings = r.installer.Warnings()
 		notices, erasing = r.installer.serviceState()
+		st.Memory = r.installer.memoryStatus()
 		r.installer.mu.Lock()
 		st.Domain = r.installer.domain
 		r.installer.mu.Unlock()
@@ -734,10 +741,18 @@ func (r *Reporter) addUsage(st *ModuleStatus) {
 		return
 	}
 	seconds := int64(s.Idle / time.Second)
-	st.IdleAfter, st.Economy, st.CanEconomize = &seconds, s.Economy, canEconomize(st.Name)
+	st.IdleAfter, st.Economy, st.CanEconomize, st.Automatic = &seconds, s.Economy, canEconomize(st.Name), s.Automatic
 	if !idleSince.IsZero() {
 		st.IdleSince = idleSince.UTC().Format(time.RFC3339)
 	}
+}
+
+// SetMemoryPolicy enregistre la gestion de la mémoire ; sans Installer, elle ne peut pas l'être.
+func (r *Reporter) SetMemoryPolicy(ctx context.Context, p MemoryPolicy) error {
+	if r.installer == nil {
+		return ErrBusy
+	}
+	return r.installer.SetMemoryPolicy(ctx, p)
 }
 
 // Configure enregistre les réglages d'un service ; sans Installer, rien ne peut l'être.

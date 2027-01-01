@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,10 +38,11 @@ var alwaysOn = map[string]string{
 var ErrNoSetting = errors.New("setting not available for this service")
 
 // ServiceSettings : réglages d'un service. Idle : délai sans activité avant la veille ; zéro, jamais. Economy : moins de
-// processus (GitLab seulement).
+// processus (GitLab seulement). Automatic : personne ne les a choisis, ils suivent MemoryPolicy.
 type ServiceSettings struct {
-	Idle    time.Duration
-	Economy bool
+	Idle      time.Duration
+	Economy   bool
+	Automatic bool
 }
 
 // Usage : consommation d'un namespace.
@@ -113,7 +116,8 @@ func (in *Installer) saveActivity(ctx context.Context) error {
 	return nil
 }
 
-// ParseSettings lit « module=gitlab;idle=7200;economy=on » (secondes ; 0, jamais en veille).
+// ParseSettings lit « module=gitlab;idle=7200;economy=on » (secondes ; 0, jamais en veille), ou « idle=auto;economy=auto »,
+// qui rend le service à la gestion automatique.
 func ParseSettings(params string) (Module, ServiceSettings, error) {
 	fields := strings.Split(params, ";")
 	invalid := errors.New("params: expected module=…;idle=<seconds>;economy=on or off")
@@ -126,6 +130,9 @@ func ParseSettings(params string) (Module, ServiceSettings, error) {
 	}
 	if standbyWorkloads[m.Name][1] == "" {
 		return Module{}, ServiceSettings{}, fmt.Errorf("%w: %q has no settings", ErrUnknownModule, m.Name)
+	}
+	if fields[1] == "idle=auto" && fields[2] == "economy=auto" {
+		return m, ServiceSettings{Automatic: true}, nil
 	}
 	s, ok := parseSettings(strings.TrimPrefix(fields[1], "idle="), strings.TrimPrefix(fields[2], "economy="))
 	if !ok || !strings.HasPrefix(fields[1], "idle=") || !strings.HasPrefix(fields[2], "economy=") {
@@ -144,31 +151,37 @@ func parseSettings(idle, economy string) (ServiceSettings, bool) {
 }
 
 func (s ServiceSettings) String() string {
-	economy := "off"
-	if s.Economy {
-		economy = "on"
-	}
-	return fmt.Sprintf("%d;%s", int64(s.Idle/time.Second), economy)
+	return fmt.Sprintf("%d;%s", int64(s.Idle/time.Second), onOff(s.Economy))
 }
 
 // canEconomize : le service a un mode économe. Pourquoi pas Nexus : sa mémoire est déjà sous le minimum de l'éditeur.
 func canEconomize(module string) bool { return module == "gitlab" }
 
-// loadSettings lit les réglages ; un réglage illisible vaut aucun.
+// loadSettings lit la gestion automatique, puis les réglages de chaque service : ceux choisis, sinon ceux de cette
+// gestion. Un réglage illisible vaut aucun.
 func (in *Installer) loadSettings(ctx context.Context) (map[string]ServiceSettings, error) {
 	data, _, err := in.cluster.GetConfigMap(ctx, ArgoNamespace, settingsConfigMap)
 	if err != nil {
 		return nil, err
 	}
+	automatic, limit, _ := strings.Cut(data[policyKey], ";")
+	policy, ok := parsePolicy(automatic, limit)
+	if !ok {
+		policy = defaultPolicy
+	}
 	out := map[string]ServiceSettings{}
 	for module := range standbyWorkloads {
 		idle, economy, _ := strings.Cut(data[module], ";")
-		if s, ok := parseSettings(idle, economy); ok {
-			out[module] = s
+		s, ok := parseSettings(idle, economy)
+		if !ok {
+			if s, err = in.automaticSettings(ctx, module, policy); err != nil {
+				return nil, err
+			}
 		}
+		out[module] = s
 	}
 	in.mu.Lock()
-	in.settings = out
+	in.settings, in.policy, in.policyRead = out, policy, true
 	in.mu.Unlock()
 	return out, nil
 }
@@ -198,18 +211,18 @@ func (in *Installer) Configure(ctx context.Context, m Module, s ServiceSettings)
 	if err != nil {
 		return err
 	}
-	changed := all[m.Name].Economy != s.Economy
-	data := map[string]any{}
-	for name, old := range all {
-		data[name] = old.String()
-	}
-	data[m.Name] = s.String()
-	if err := in.cluster.Apply(ctx, agentConfigMap(settingsConfigMap, data)); err != nil {
+	// Rendu à la gestion automatique, le service garde son mode jusqu'à sa prochaine veille.
+	changed := !s.Automatic && all[m.Name].Economy != s.Economy
+	all[m.Name] = s
+	in.mu.Lock()
+	policy := in.policy
+	in.mu.Unlock()
+	if err := in.saveSettings(ctx, all, policy); err != nil {
 		return err
 	}
-	in.mu.Lock()
-	in.settings[m.Name] = s
-	in.mu.Unlock()
+	if _, err := in.loadSettings(ctx); err != nil {
+		return err
+	}
 	if !changed {
 		return nil
 	}
@@ -287,7 +300,9 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 	} else {
 		unread = errors.New("no measure")
 	}
-	errs := []error{unread}
+	errs := []error{unread, in.readMemory(ctx)}
+	memory := in.memoryStatus()
+	var candidates []sleepCandidate
 	for module, w := range standbyWorkloads {
 		asleep, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(Module{Name: module}))
 		if err != nil {
@@ -309,9 +324,15 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 			}
 			in.setHeld(module, !onVisit)
 			errs = append(errs, in.openDoor(ctx, module))
+			if s := settings[module]; s.Automatic && memory.Automatic && canEconomize(module) && !s.Economy {
+				errs = append(errs, in.economize(ctx, module))
+			}
 			continue
 		}
 		in.setHeld(module, false)
+		in.mu.Lock()
+		delete(in.economized, module)
+		in.mu.Unlock()
 		ready, err := in.cluster.WorkloadReady(ctx, w[0], w[1])
 		if err != nil {
 			errs = append(errs, err)
@@ -327,15 +348,14 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 		// Une mesure manquante vaut activité : un service n'est jamais endormi dans le doute.
 		working := unread != nil || usages[w[0]].CPUMilli >= workingCPU
 		idle := in.measure(module, sumRequests(requests, w[0]), working)
-		if limit := settings[module].Idle; limit > 0 && idle >= limit {
-			if slept, err := in.fallAsleep(ctx, module); err != nil {
-				errs = append(errs, err)
-			} else if slept {
-				logger.Info("service put to sleep", "module", module, "idle", idle.Round(time.Second).String())
-			}
+		if due, early := dueForSleep(settings[module], idle, memory.tight()); due {
+			candidates = append(candidates, sleepCandidate{module, idle, usages[w[0]].Memory, early})
 		}
 	}
-	errs = append(errs, in.saveActivity(ctx))
+	slices.SortFunc(candidates, func(a, b sleepCandidate) int {
+		return cmp.Or(cmp.Compare(b.memory, a.memory), cmp.Compare(a.module, b.module))
+	})
+	errs = append(errs, in.putToSleep(ctx, candidates, logger), in.saveActivity(ctx))
 	return opening, errors.Join(errs...)
 }
 

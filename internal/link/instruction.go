@@ -195,12 +195,24 @@ func (l *Link) standbyAnswer(ctx context.Context, ins instruction.Instruction) b
 	return resp
 }
 
-// settingsAnswer change la veille automatique et le mode économe d'un service.
+// settingsAnswer change la veille automatique et le mode économe d'un service, ou la gestion générale de la mémoire.
 // Refus : not_allowed, invalid_modules (hors liste, ou réglage que le service n'a pas), not_installed, busy, failed.
 func (l *Link) settingsAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
 	resp := bootstrapResponse{Type: instruction.TypeSettings, Nonce: ins.Nonce}
 	if l.cfg.Base == nil || !l.cfg.Base.Allowed(ctx) {
 		resp.Error = "not_allowed"
+		return resp
+	}
+	if bootstrap.IsMemoryPolicy(ins.Params) {
+		policy, err := bootstrap.ParseMemoryPolicy(ins.Params)
+		if err != nil {
+			resp.Error = "invalid_modules"
+		} else if err := l.cfg.Base.SetMemoryPolicy(ctx, policy); err != nil {
+			l.cfg.Logger.Warn("memory policy not applied", "err", err)
+			resp.Error = "failed"
+		} else {
+			resp.Accepted = true
+		}
 		return resp
 	}
 	module, settings, err := bootstrap.ParseSettings(ins.Params)
