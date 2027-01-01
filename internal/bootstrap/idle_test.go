@@ -156,8 +156,10 @@ func TestAVisitWakesTheService(t *testing.T) {
 	visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "cors"})
 	visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Purpose": "prefetch"})
 	visit("nexus.example.org", nil)
+	check := httptest.NewRequest(http.MethodHead, "https://gitlab.example.org/users/sign_in", nil)
+	door.ServeHTTP(httptest.NewRecorder(), check)
 	if woken() {
-		t.Fatal("woken up by a tab left open, a page loaded in advance or another service")
+		t.Fatal("woken up by a tab left open, a page loaded in advance, a check or another service")
 	}
 	w := visit("gitlab.example.org", map[string]string{"Sec-Fetch-Mode": "navigate", "Accept": "text/html", "Accept-Language": "fr-FR"})
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Refresh") == "" || !strings.Contains(w.Body.String(), "GitLab démarre") {
@@ -212,6 +214,7 @@ func TestParseRequests(t *testing.T) {
 traefik_entrypoint_requests_total{code="200",entrypoint="web"} 9
 traefik_service_requests_total{code="200",method="GET",protocol="http",service="gitlab-devzone-gitlab-80@kubernetes"} 601
 traefik_service_requests_total{code="302",method="GET",protocol="http",service="gitlab-devzone-gitlab-80@kubernetes"} 1.9e+01
+traefik_service_requests_total{code="200",method="HEAD",protocol="http",service="gitlab-devzone-gitlab-80@kubernetes"} 5000
 `), out)
 	if err != nil || sumRequests(out, "gitlab") != 620 || sumRequests(out, "nexus") != 0 {
 		t.Errorf("%v %v", out, err)

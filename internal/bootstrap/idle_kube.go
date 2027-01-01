@@ -65,7 +65,8 @@ func readRequests(ctx context.Context, url string, out map[string]float64) error
 	return parseRequests(io.LimitReader(resp.Body, maxMetrics), out)
 }
 
-// parseRequests lit les lignes traefik_service_requests_total{…,service="gitlab-…"} 42.
+// parseRequests lit les lignes traefik_service_requests_total{…,service="gitlab-…"} 42. Les requêtes HEAD ne comptent pas :
+// une surveillance vérifie ainsi qu'un service répond, sans s'en servir ; comptées, elles l'empêcheraient de dormir.
 func parseRequests(r io.Reader, out map[string]float64) error {
 	lines := bufio.NewScanner(r)
 	lines.Buffer(nil, 1<<20)
@@ -81,7 +82,9 @@ func parseRequests(r io.Reader, out map[string]float64) error {
 		if !ok || !named || !closed || err != nil {
 			return fmt.Errorf("unexpected line %.80q", line)
 		}
-		out[name] += n
+		if !strings.Contains(labels, `method="HEAD"`) {
+			out[name] += n
+		}
 	}
 	return lines.Err()
 }

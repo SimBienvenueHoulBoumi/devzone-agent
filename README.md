@@ -103,7 +103,7 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`.
 - **Réveil à la visite** : pendant la veille, l'agent répond à la place du service (route `devzone-wake-<module>`, page
   d'attente, statut 503) et le relance dès qu'une page est ouverte ou qu'un client comme git ou npm appelle. Les appels
-  d'un onglet resté ouvert ne le réveillent pas. La première commande git ou npm échoue : la relancer ensuite.
+  d'un onglet resté ouvert ne le réveillent pas, ni une surveillance en `HEAD`, qui ne compte pas comme une visite. La première commande git ou npm échoue : la relancer ensuite.
 - **Nouveau service facultatif** : il dit comment sa mémoire est gérée, dans `standbyWorkloads` s'il peut dormir ou dans
   `alwaysOn` avec la raison ; un test le vérifie.
 - **Instruction `repair`** : une réparation d'une liste fermée, qui ne supprime rien :

@@ -95,9 +95,10 @@ func (in *Installer) setDoor(module string, open bool) {
 }
 
 // wakes : la requête vient d'une personne qui ouvre le service, ou d'un outil (git, npm, mvn). Les appels d'un onglet
-// resté ouvert et les pages chargées d'avance ne réveillent rien, sinon le service ne dormirait jamais.
+// resté ouvert, les pages chargées d'avance et les vérifications (HEAD) ne réveillent rien, sinon le service ne dormirait
+// jamais.
 func wakes(r *http.Request) bool {
-	if strings.Contains(r.Header.Get("Sec-Purpose"), "prefetch") {
+	if r.Method == http.MethodHead || strings.Contains(r.Header.Get("Sec-Purpose"), "prefetch") {
 		return false
 	}
 	mode := r.Header.Get("Sec-Fetch-Mode")
