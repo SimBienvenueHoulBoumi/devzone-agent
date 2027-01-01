@@ -263,3 +263,57 @@ func TestEveryOptionalServiceManagesItsMemory(t *testing.T) {
 		}
 	}
 }
+
+func TestAServicePutToSleepByHandWaitsForAnAdministrator(t *testing.T) {
+	c, in, pass := watched(t)
+	ctx := context.Background()
+	gitlab, _ := lookup("gitlab")
+	door := in.Door(ctx, func(context.Context) bool { return true }, slog.New(slog.DiscardHandler))
+	visit := func(accept string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://gitlab.example.org/", nil)
+		r.Header.Set("Accept", accept)
+		r.Header.Set("Accept-Language", "fr")
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, r)
+		time.Sleep(20 * time.Millisecond)
+		return w
+	}
+	pass(0)
+	if err := in.Standby(ctx, gitlab, true); err != nil {
+		t.Fatal(err)
+	}
+	c.asleep, c.held = map[string]bool{"devzone-gitlab": true}, map[string]bool{"devzone-gitlab": true}
+	c.scaled = nil
+	check := func(when string) {
+		t.Helper()
+		page := visit("text/html").Body.String()
+		if !strings.Contains(page, "GitLab est en veille") || !strings.Contains(page, `href="https://example.org/services"`) {
+			t.Errorf("%s: %s", when, page)
+		}
+		if tool := visit("*/*").Body.String(); !strings.Contains(tool, "administrator") {
+			t.Errorf("%s: %s", when, tool)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if slices.Contains(c.scaled, "gitlab/devzone-gitlab=1") {
+			t.Errorf("%s: a visit woke up a service put to sleep by hand", when)
+		}
+	}
+	check("right away")
+	in.held = nil // the agent restarts
+	pass(0)
+	check("after a restart")
+	if err := in.Standby(ctx, gitlab, false); err != nil {
+		t.Fatal(err)
+	}
+	if page := visit("text/html").Body.String(); !strings.Contains(page, "GitLab démarre") {
+		t.Errorf("woken up by an administrator: %s", page)
+	}
+}
+
+func TestOnlyAnAutomaticSleepEndsWithAVisit(t *testing.T) {
+	gitlab, _ := lookup("gitlab")
+	if wakesOnVisit(standbyApplication(gitlab, true, false)) || !wakesOnVisit(standbyApplication(gitlab, true, true)) {
+		t.Error("the kind of sleep is not written on the Application")
+	}
+}

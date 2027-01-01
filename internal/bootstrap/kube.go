@@ -337,6 +337,18 @@ func (k *Kube) ApplicationAsleep(ctx context.Context, name string) (asleep, foun
 	return isAsleep(app), app.GetDeletionTimestamp() == nil, nil
 }
 
+// WakesOnVisit indique si une visite réveille cette Application en veille ; absente, non.
+func (k *Kube) WakesOnVisit(ctx context.Context, name string) (bool, error) {
+	app, err := k.dyn.Resource(appResource).Namespace(ArgoNamespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return wakesOnVisit(app), nil
+}
+
 // EnsureSyncOption ajoute une option de synchronisation à l'Application si elle manque.
 func (k *Kube) EnsureSyncOption(ctx context.Context, name, option string) error {
 	client := k.dyn.Resource(appResource).Namespace(ArgoNamespace)
@@ -534,6 +546,8 @@ type ModuleStatus struct {
 	// Asleep : module en veille, arrêté à la demande d'un administrateur. CanSleep : il peut l'être.
 	Asleep   bool `json:"asleep,omitempty"`
 	CanSleep bool `json:"canSleep,omitempty"`
+	// WakesOnVisit : en veille parce qu'il ne servait pas ; absent, seul un administrateur le réveille.
+	WakesOnVisit bool `json:"wakesOnVisit,omitempty"`
 	// Memory : mémoire utilisée, en octets. IdleSince : aucune activité vue depuis (RFC 3339) ; absente, pas encore mesurée.
 	Memory    int64  `json:"memory,omitempty"`
 	IdleSince string `json:"idleSince,omitempty"`
@@ -696,7 +710,7 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 			Version: current, Available: available, Choices: choices, Security: available != "" && tried.flawed(name, current),
 			Update: updates[name].status(), Previous: updates[name].previous(),
 			// Arrêté le temps d'une mise à jour, le service n'est pas en veille.
-			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "",
+			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "", WakesOnVisit: wakesOnVisit(&app),
 			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""}
 		r.addUsage(&module)
 		st.Modules = append(st.Modules, module)

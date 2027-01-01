@@ -442,7 +442,7 @@ func (in *Installer) resume(ctx context.Context, m Module) error {
 	if standbyWorkloads[m.Name][1] == "" {
 		return nil
 	}
-	return in.setAsleep(ctx, m, false)
+	return in.setAsleep(ctx, m, false, false)
 }
 
 // updateStep fait un pas et renvoie l'état suivant ; la même étape, il faut attendre.
@@ -552,7 +552,7 @@ func (in *Installer) stopForUpdate(ctx context.Context, m Module, u serviceUpdat
 	if i < 0 {
 		return u, fmt.Errorf("image of %s not found", m.Name)
 	}
-	if err := in.setAsleep(ctx, m, true); err != nil {
+	if err := in.setAsleep(ctx, m, true, false); err != nil {
 		return u, err
 	}
 	if db, ok := serviceDatabases[m.Name]; ok {

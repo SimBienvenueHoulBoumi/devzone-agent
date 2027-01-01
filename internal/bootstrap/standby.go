@@ -15,6 +15,9 @@ const (
 	StandbyFieldManager = "devzone-standby"
 	// AsleepAnnotation : sur l'Application d'un module en veille ; seule trace, lue aussi par les sondes.
 	AsleepAnnotation = "devzone.dev/asleep"
+	// wakesOnVisitAnnotation : avec la précédente, sur un service endormi parce qu'il ne servait pas ; une visite le
+	// réveille. Absente, un administrateur l'a mis en veille : lui seul le réveille.
+	wakesOnVisitAnnotation = "devzone.dev/wakes-on-visit"
 )
 
 // ErrNotInstalled : le module n'a pas d'Application (absent, ou installé hors devzone).
@@ -64,11 +67,11 @@ func (in *Installer) Standby(ctx context.Context, m Module, asleep bool) error {
 		return errors.Join(err, busyIf(err == nil))
 	}
 	defer in.exclusive()()
-	return in.setAsleep(ctx, m, asleep)
+	return in.setAsleep(ctx, m, asleep, false)
 }
 
-// setAsleep arrête ou relance le service ; l'appelant a l'exclusivité.
-func (in *Installer) setAsleep(ctx context.Context, m Module, asleep bool) error {
+// setAsleep arrête ou relance le service ; l'appelant a l'exclusivité. onVisit : une visite pourra le réveiller.
+func (in *Installer) setAsleep(ctx context.Context, m Module, asleep, onVisit bool) error {
 	_, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(m))
 	if err != nil {
 		return err
@@ -94,9 +97,10 @@ func (in *Installer) setAsleep(ctx context.Context, m Module, asleep bool) error
 			return err
 		}
 	}
-	if err := apply(ctx, standbyApplication(m, asleep)); err != nil {
+	if err := apply(ctx, standbyApplication(m, asleep, onVisit)); err != nil {
 		return err
 	}
+	in.setHeld(m.Name, asleep && !onVisit)
 	if asleep {
 		return errors.Join(in.scale(ctx, m.Name, 0), in.openDoor(ctx, m.Name))
 	}
@@ -127,7 +131,7 @@ func (in *Installer) keepAsleep(ctx context.Context) error {
 }
 
 // standbyApplication : champs de la veille seulement. Au réveil, aucun : le serveur retire ceux posés avant.
-func standbyApplication(m Module, asleep bool) *unstructured.Unstructured {
+func standbyApplication(m Module, asleep, onVisit bool) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 		"metadata": map[string]any{"name": ApplicationName(m), "namespace": ArgoNamespace},
@@ -135,7 +139,11 @@ func standbyApplication(m Module, asleep bool) *unstructured.Unstructured {
 	if !asleep {
 		return obj
 	}
-	obj.SetAnnotations(map[string]string{AsleepAnnotation: "true"})
+	annotations := map[string]string{AsleepAnnotation: "true"}
+	if onVisit {
+		annotations[wakesOnVisitAnnotation] = "true"
+	}
+	obj.SetAnnotations(annotations)
 	w := standbyWorkloads[m.Name]
 	obj.Object["spec"] = map[string]any{"ignoreDifferences": []any{map[string]any{
 		"group": "apps", "kind": "StatefulSet", "namespace": w[0], "name": w[1], "jsonPointers": []any{"/spec/replicas"},
@@ -158,4 +166,25 @@ func (in *Installer) awake(ctx context.Context, module string) (bool, error) {
 // isAsleep lit la trace de veille d'une Application.
 func isAsleep(app *unstructured.Unstructured) bool {
 	return app.GetAnnotations()[AsleepAnnotation] == "true"
+}
+
+// wakesOnVisit indique si une visite réveille ce service en veille.
+func wakesOnVisit(app *unstructured.Unstructured) bool {
+	return isAsleep(app) && app.GetAnnotations()[wakesOnVisitAnnotation] == "true"
+}
+
+// setHeld retient qu'un administrateur a mis le service en veille : les visites ne le réveillent pas.
+func (in *Installer) setHeld(module string, held bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.held == nil {
+		in.held = map[string]bool{}
+	}
+	in.held[module] = held
+}
+
+func (in *Installer) isHeld(module string) bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.held[module]
 }
