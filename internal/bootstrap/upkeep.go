@@ -61,6 +61,31 @@ func (in *Installer) saveServices(ctx context.Context, req Request) error {
 	return nil
 }
 
+// installedDomain : domaine des services en place, vide tant qu'aucun n'en publie un : une erreur de saisie se corrige
+// encore. L'installation plus ancienne le garde avec les accès.
+func (in *Installer) installedDomain(ctx context.Context) (string, error) {
+	domain := ""
+	for _, name := range []string{servicesConfigMap, accessConfigMap} {
+		data, _, err := in.cluster.GetConfigMap(ctx, ArgoNamespace, name)
+		if err != nil {
+			return "", err
+		}
+		domain = firstNonEmpty(domain, data["domain"])
+	}
+	if domain == "" {
+		return "", nil
+	}
+	for _, m := range catalog {
+		if !m.NeedsDomain {
+			continue
+		}
+		if _, installed, err := in.cluster.ApplicationSource(ctx, ApplicationName(m)); err != nil || installed {
+			return domain, err
+		}
+	}
+	return "", nil
+}
+
 // installedRequest reconstitue la demande des services en place ; ok est faux si le domaine n'est pas connu.
 func (in *Installer) installedRequest(ctx context.Context) (req Request, ok bool, err error) {
 	data, found, err := in.cluster.GetConfigMap(ctx, ArgoNamespace, servicesConfigMap)

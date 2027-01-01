@@ -266,6 +266,11 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 	if err := in.loadActivity(ctx); err != nil {
 		return false, err
 	}
+	if domain, err := in.installedDomain(ctx); err == nil {
+		in.mu.Lock()
+		in.domain = domain
+		in.mu.Unlock()
+	}
 	var requests map[string]float64
 	var usages map[string]Usage
 	var unread error

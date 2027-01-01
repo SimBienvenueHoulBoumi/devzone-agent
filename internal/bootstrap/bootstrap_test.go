@@ -677,3 +677,32 @@ func TestHealthCauseIsBounded(t *testing.T) {
 		t.Errorf("cause of %d characters", n)
 	}
 }
+
+// Another domain would move every installed service and break its sign-in.
+func TestTheDomainOfInstalledServicesIsLocked(t *testing.T) {
+	for name, tt := range map[string]struct {
+		config, domain string
+		sources        map[string]map[string]any
+		want           error
+	}{
+		"another domain":            {servicesConfigMap, "other.org", map[string]map[string]any{"devzone-nexus": {}}, ErrDomainLocked},
+		"older installation":        {accessConfigMap, "other.org", map[string]map[string]any{"devzone-nexus": {}}, ErrDomainLocked},
+		"same domain":               {servicesConfigMap, "example.org", map[string]map[string]any{"devzone-nexus": {}}, nil},
+		"nothing published yet":     {servicesConfigMap, "other.org", nil, nil},
+		"installation from scratch": {"unrelated", "other.org", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{failOn: "namespace", sources: tt.sources,
+				configMaps: map[string]map[string]string{ArgoNamespace + "/" + tt.config: {"domain": "example.org"}}}
+			in := NewInstaller(rec)
+			simulateClock(in)
+			req, err := ParseRequest("modules=traefik;domain=" + tt.domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := in.Start(context.Background(), req); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
