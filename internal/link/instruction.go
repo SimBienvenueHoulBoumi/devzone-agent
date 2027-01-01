@@ -121,6 +121,7 @@ func (l *Link) answer(ctx context.Context, conn *websocket.Conn, writeMu *sync.M
 
 // bootstrapAnswer decides on a verified bootstrap instruction and starts the install when it is accepted.
 // invalid_modules also covers a missing dependency, a missing or invalid domain, and an unknown issuer.
+// domain_locked: the installed services already have another domain.
 func (l *Link) bootstrapAnswer(ctx context.Context, ins instruction.Instruction) bootstrapResponse {
 	resp := bootstrapResponse{Type: instruction.TypeBootstrap, Nonce: ins.Nonce}
 	req, err := bootstrap.ParseRequest(ins.Params)
@@ -130,9 +131,12 @@ func (l *Link) bootstrapAnswer(ctx context.Context, ins instruction.Instruction)
 	case err != nil:
 		resp.Error = "invalid_modules"
 	default:
-		if err := l.cfg.Base.Start(ctx, req); err != nil {
+		switch err := l.cfg.Base.Start(ctx, req); {
+		case errors.Is(err, bootstrap.ErrDomainLocked):
+			resp.Error = "domain_locked"
+		case err != nil:
 			resp.Error = "busy"
-		} else {
+		default:
 			resp.Accepted = true
 		}
 	}

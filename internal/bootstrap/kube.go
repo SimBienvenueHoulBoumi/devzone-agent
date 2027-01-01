@@ -585,6 +585,8 @@ type Status struct {
 	Modules []ModuleStatus `json:"modules"`
 	// Catalog : description de chaque module, seule source de la console.
 	Catalog []Description `json:"catalog,omitempty"`
+	// Domain : domaine des services en place ; une installation ne peut plus en changer.
+	Domain string `json:"domain,omitempty"`
 }
 
 // Reporter lit l'état du socle avec le compte de l'agent (lecture seule) et la phase de l'Installer.
@@ -636,6 +638,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		external = r.installer.External()
 		warnings = r.installer.Warnings()
 		notices, erasing = r.installer.serviceState()
+		r.installer.mu.Lock()
+		st.Domain = r.installer.domain
+		r.installer.mu.Unlock()
 	}
 	running := st.Phase == PhaseInstalling || st.Phase == PhaseApplying
 	// Modules installés hors devzone : présents, sans Application ; ajoutés à toute liste, même sans Argo CD.
