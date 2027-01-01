@@ -62,8 +62,8 @@ images:
   zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.39.0"
-  sentinel-web: "v0.53.0"
+  sentinel: "v0.40.0"
+  sentinel-web: "v0.54.0"
 # Plateforme locale (devzonectl up) : mêmes versions que infra-ansible.
 local:
   kubernetes: "v1.33.1"
