@@ -133,6 +133,8 @@ type Installer struct {
 	upkeep bool
 	// newVersion : cet Installer applique la mise à jour demandée d'un service.
 	newVersion bool
+	// tried : versions essayées publiées en ligne ; sans révision, celles de cet agent.
+	tried Tried
 	// work : une seule opération à la fois sur les services (installation, retrait, veille, entretien).
 	work sync.Mutex
 	// wake réveille KeepServices après une demande d'effacement.

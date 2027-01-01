@@ -90,6 +90,16 @@ type Request struct {
 	// Registry : registre de l'organisation où le paquet hors ligne est chargé ; vide, sources publiques.
 	// Choisi par le propriétaire du cluster (devzonectl), jamais par une instruction signée.
 	Registry string
+	// tags : étiquette d'image d'un service, à la place de celle de cet agent.
+	tags map[string]string
+}
+
+// tag renvoie l'étiquette de l'image d'un service : celle demandée, sinon celle de cet agent.
+func (r Request) tag(app string) string {
+	if t := r.tags[app]; t != "" {
+		return t
+	}
+	return appVersion(app)
 }
 
 // traefikValues : sur une machine locale, aucun répartiteur de charge ne donne d'adresse à Traefik. Son Service

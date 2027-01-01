@@ -1,0 +1,70 @@
+# Signs the list of the tried versions of the services (internal/bootstrap/versions.yaml) and publishes it. The agents in
+# place read it once a day: a new version of GitLab or Nexus is offered without a new agent.
+# The signature is the identity of this workflow on main (internal/online/online.go): renaming this file breaks it.
+name: services
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - internal/bootstrap/versions.yaml
+      - .github/workflows/services.yml
+  workflow_dispatch:
+
+concurrency:
+  group: services
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Write the list, and compare it with the published one
+        id: list
+        run: |
+          go run ./tools/tried > services.json
+          cat services.json
+          if gh release download services -p services.signed.json -O published.json 2>/dev/null; then
+            jq -r .payload published.json | base64 -d > before.json
+            if cmp -s services.json before.json; then
+              echo "already published"; exit 0
+            fi
+            if [ "$(jq .revision services.json)" -le "$(jq .revision before.json)" ]; then
+              echo "::error::the list changed: raise revision in internal/bootstrap/versions.yaml"; exit 1
+            fi
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Sign the list
+        id: sign
+        if: steps.list.outputs.changed == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: services.json
+      - name: Publish the list with its signature
+        if: steps.list.outputs.changed == 'true'
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          jq -n --arg payload "$(base64 -w0 services.json)" --slurpfile bundle "$BUNDLE" \
+            '{payload: $payload, bundle: $bundle[0]}' > services.signed.json
+          # Never the latest release: install.sh and the console read that one.
+          gh release view services >/dev/null 2>&1 || gh release create services --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "Tried versions of the services" \
+            --notes "Read by the agents in place once a day. Replaced at each publication."
+          gh release upload services services.signed.json --clobber

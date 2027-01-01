@@ -198,12 +198,12 @@ func (l *Link) updateAnswer(ctx context.Context, ins instruction.Instruction) bo
 		resp.Error = "not_allowed"
 		return resp
 	}
-	module, back, err := bootstrap.ParseUpdate(ins.Params)
+	module, to, err := bootstrap.ParseUpdate(ins.Params)
 	if err != nil {
 		resp.Error = "invalid_modules"
 		return resp
 	}
-	switch err := l.cfg.Base.Update(ctx, module, back); {
+	switch err := l.cfg.Base.Update(ctx, module, to); {
 	case err == nil:
 		resp.Accepted = true
 	case errors.Is(err, bootstrap.ErrBusy):
@@ -215,7 +215,7 @@ func (l *Link) updateAnswer(ctx context.Context, ins instruction.Instruction) bo
 	case errors.Is(err, bootstrap.ErrNoVersion):
 		resp.Error = "no_version"
 	default:
-		l.cfg.Logger.Warn("update failed", "module", module.Name, "back", back, "err", err)
+		l.cfg.Logger.Warn("update failed", "module", module.Name, "to", to, "err", err)
 		resp.Error = "failed"
 	}
 	return resp

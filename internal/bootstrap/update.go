@@ -33,6 +33,12 @@ const (
 	StepFailed   = "failed"
 )
 
+// Cibles d'une mise à jour, à côté d'une version précise : la plus récente, ou celle d'avant.
+const (
+	ToNew      = "new"
+	ToPrevious = "previous"
+)
+
 // stepLimits : au-delà, l'étape a échoué. GitLab a jusqu'à 20 minutes pour démarrer, une fois son image téléchargée.
 var stepLimits = map[string]time.Duration{
 	StepStopping: 15 * time.Minute, StepCopying: 2 * time.Hour, StepApplying: 15 * time.Minute, StepStarting: 45 * time.Minute,
@@ -57,13 +63,15 @@ type savedVersion struct {
 
 // serviceUpdate : mise à jour d'un service. Back : retour à la version précédente.
 type serviceUpdate struct {
-	Step  string        `json:"step,omitempty"`
-	Back  bool          `json:"back,omitempty"`
-	From  string        `json:"from,omitempty"`
-	To    string        `json:"to,omitempty"`
-	Since time.Time     `json:"since"`
-	Job   string        `json:"job,omitempty"`
-	Error string        `json:"error,omitempty"`
+	Step  string    `json:"step,omitempty"`
+	Back  bool      `json:"back,omitempty"`
+	From  string    `json:"from,omitempty"`
+	To    string    `json:"to,omitempty"`
+	Since time.Time `json:"since"`
+	Job   string    `json:"job,omitempty"`
+	Error string    `json:"error,omitempty"`
+	// Tag : étiquette de l'image demandée ; vide, celle de cet agent.
+	Tag   string        `json:"tag,omitempty"`
 	Saved *savedVersion `json:"saved,omitempty"`
 	// Torn : une remise en place a échoué, les volumes sont à moitié écrits ; seul un nouveau retour est permis.
 	Torn bool `json:"torn,omitempty"`
@@ -95,24 +103,39 @@ func (u serviceUpdate) previous() string {
 	return u.Saved.Version
 }
 
-// ParseUpdate lit « module=gitlab;to=new » ou « module=gitlab;to=previous ».
-func ParseUpdate(params string) (m Module, back bool, err error) {
+// ParseUpdate lit « module=gitlab;to=new », « to=previous » ou « to=19.7.0 ».
+func ParseUpdate(params string) (m Module, to string, err error) {
 	name, to, ok := strings.Cut(params, ";to=")
-	if !ok || (to != "new" && to != "previous") {
-		return Module{}, false, fmt.Errorf("params: expected module=…;to=new or previous")
+	if _, version := numbers(to); !ok || (to != ToNew && to != ToPrevious && !version) {
+		return Module{}, "", fmt.Errorf("params: expected module=…;to=new, previous or a version")
 	}
 	if m, err = ParseModule(name); err != nil {
-		return Module{}, false, err
+		return Module{}, "", err
 	}
 	if !erasable(m.Name) {
-		return Module{}, false, fmt.Errorf("%w: %q is updated with the base", ErrUnknownModule, m.Name)
+		return Module{}, "", fmt.Errorf("%w: %q is updated with the base", ErrUnknownModule, m.Name)
 	}
-	return m, to == "previous", nil
+	return m, to, nil
 }
 
 // cleanVersion lit la version du logiciel dans l'étiquette de son image ; vide si elle n'en porte pas.
 func cleanVersion(tag string) string {
 	return tagVersion.FindString(tag)
+}
+
+// serviceTag lit l'étiquette de l'image d'un service dans la source de son Application ; vide si le chart la choisit.
+func serviceTag(module string, source map[string]any) string {
+	app, ok := versions.Apps[module]
+	if !ok {
+		return ""
+	}
+	values, _, _ := unstructured.NestedMap(source, "helm", "valuesObject")
+	tag := imageTag(values, app.Image)
+	if tag == "" {
+		// Valeurs qui ne changent que l'étiquette : le dépôt reste celui du chart.
+		tag, _, _ = unstructured.NestedString(values, "image", "tag")
+	}
+	return tag
 }
 
 // serviceVersion lit la version demandée par la source d'une Application ; vide si elle n'est pas reconnue.
@@ -122,16 +145,10 @@ func serviceVersion(module string, source map[string]any) string {
 	if !ok {
 		return chart
 	}
-	values, _, _ := unstructured.NestedMap(source, "helm", "valuesObject")
-	tag := imageTag(values, app.Image)
-	if tag == "" {
-		// Valeurs qui ne changent que l'étiquette : le dépôt reste celui du chart.
-		tag, _, _ = unstructured.NestedString(values, "image", "tag")
+	if tag := serviceTag(module, source); tag != "" {
+		return cleanVersion(tag)
 	}
-	if tag == "" {
-		return app.Charts[chart]
-	}
-	return cleanVersion(tag)
+	return app.Charts[chart]
 }
 
 // imageTag cherche dans des valeurs l'étiquette de l'image repository, d'où qu'elle soit tirée.
@@ -165,20 +182,14 @@ func knownVersion(module string) string {
 	return pinned(module)
 }
 
-// versionsOf renvoie la version en place d'un service, et celle à proposer si elle est plus récente.
-func versionsOf(module string, source map[string]any) (current, available string) {
+// versionsOf renvoie la version en place d'un service, et celles à proposer, de la plus récente à la plus ancienne.
+func (t Tried) versionsOf(module string, source map[string]any) (current string, choices []string) {
 	if !erasable(module) {
-		return "", ""
+		return "", nil
 	}
 	current = serviceVersion(module, source)
-	if known := knownVersion(module); older(current, known) {
-		available = known
-	}
-	return current, available
+	return current, t.choices(module, current)
 }
-
-// flawed : la version précède le correctif d'une faille publiée.
-func flawed(module, version string) bool { return older(version, versions.Apps[module].Fixed) }
 
 // older compare deux versions X.Y.Z ; faux si l'une n'est pas lisible.
 func older(a, b string) bool {
@@ -200,7 +211,9 @@ func numbers(version string) ([]int, bool) {
 	return out, len(out) == 3
 }
 
-// keepsVersion : le service est en place dans une version plus ancienne, et sa mise à jour n'a pas été demandée.
+// keepsVersion : le service est en place dans une autre version, et sa mise à jour n'a pas été demandée.
+// Pourquoi aussi une version plus récente : choisie dans la liste publiée, elle ne doit jamais redescendre, ses données
+// ne se liraient plus.
 func (in *Installer) keepsVersion(ctx context.Context, m Module) (bool, error) {
 	if in.newVersion || !erasable(m.Name) {
 		return false, nil
@@ -209,8 +222,8 @@ func (in *Installer) keepsVersion(ctx context.Context, m Module) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	_, available := versionsOf(m.Name, source)
-	return available != "", nil
+	current := serviceVersion(m.Name, source)
+	return current != "" && current != knownVersion(m.Name), nil
 }
 
 func busyIf(busy bool) error {
@@ -299,9 +312,10 @@ func (in *Installer) forgetUpdate(ctx context.Context, module string) error {
 	return in.saveUpdates(ctx, updates)
 }
 
-// Update demande la mise à jour d'un service, ou son retour à la version précédente (back). KeepServices en fait les
-// étapes. Refusé (ErrBusy) pendant une autre opération.
-func (in *Installer) Update(ctx context.Context, m Module, back bool) error {
+// Update demande la mise à jour d'un service vers to : la version la plus récente (ToNew), une version proposée, ou celle
+// d'avant (ToPrevious). KeepServices en fait les étapes. Refusé (ErrBusy) pendant une autre opération.
+func (in *Installer) Update(ctx context.Context, m Module, to string) error {
+	back := to == ToPrevious
 	in.mu.Lock()
 	busy := in.phase == PhaseInstalling || in.phase == PhaseApplying
 	in.mu.Unlock()
@@ -336,15 +350,22 @@ func (in *Installer) Update(ctx context.Context, m Module, back bool) error {
 	} else if asleep && !u.Torn {
 		return ErrAsleep
 	}
-	current, available := versionsOf(m.Name, source)
-	next := serviceUpdate{Step: StepStopping, Back: back, From: current, To: available, Since: in.now(), Saved: u.Saved, Torn: u.Torn}
+	tried := in.triedVersions()
+	current, choices := tried.versionsOf(m.Name, source)
+	next := serviceUpdate{Step: StepStopping, Back: back, From: current, Since: in.now(), Saved: u.Saved, Torn: u.Torn}
 	if back {
 		if u.Saved == nil {
 			return ErrNoVersion
 		}
 		next.To = u.Saved.Version
-	} else if available == "" {
-		return ErrNoVersion
+	} else {
+		if to == ToNew && len(choices) > 0 {
+			to = choices[0]
+		}
+		if !contains(choices, to) {
+			return ErrNoVersion
+		}
+		next.To, next.Tag = to, tried.tag(m.Name, to)
 	}
 	updates[m.Name] = next
 	if err := in.saveUpdates(ctx, updates); err != nil {
@@ -641,6 +662,11 @@ func (in *Installer) applyVersion(ctx context.Context, m Module, u serviceUpdate
 		app.Object["spec"].(map[string]any)["source"] = u.Saved.Source
 		return in.cluster.Apply(ctx, app)
 	}
+	target := knownVersion(m.Name)
+	if u.Tag != "" {
+		target = u.To
+		req.tags = map[string]string{m.Name: u.Tag}
+	}
 	in.setZitadelService(req.ZitadelService)
 	pass := &Installer{cluster: in.cluster, now: in.now, sleep: in.sleep, zitadel: in.zitadel, nexus: in.nexus, registry: in.registry,
 		zitadelService: req.ZitadelService, newVersion: true}
@@ -654,7 +680,7 @@ func (in *Installer) applyVersion(ctx context.Context, m Module, u serviceUpdate
 	if err != nil || !found {
 		return errors.Join(err, errMissing(found))
 	}
-	if got := serviceVersion(m.Name, source); got != knownVersion(m.Name) {
+	if got := serviceVersion(m.Name, source); got != target {
 		return fmt.Errorf("version %q still in place", got)
 	}
 	return nil

@@ -61,12 +61,13 @@ func advance(t *testing.T, in *Installer, module string) serviceUpdate {
 func finishJob(rec *recorder, name string, st JobState) { rec.jobs[name] = st }
 
 func TestParseUpdate(t *testing.T) {
-	for params, want := range map[string]bool{"module=gitlab;to=new": false, "module=monitoring;to=new": false, "module=nexus;to=previous": true} {
-		if _, back, err := ParseUpdate(params); err != nil || back != want {
-			t.Errorf("%q: back %v, err %v", params, back, err)
+	for params, want := range map[string]string{"module=gitlab;to=new": ToNew, "module=monitoring;to=new": ToNew,
+		"module=nexus;to=previous": ToPrevious, "module=gitlab;to=19.7.0": "19.7.0"} {
+		if _, to, err := ParseUpdate(params); err != nil || to != want {
+			t.Errorf("%q: to %v, err %v", params, to, err)
 		}
 	}
-	for _, bad := range []string{"", "module=gitlab", "module=gitlab;to=19.0.0", "module=zitadel;to=new", "module=evil;to=new", "to=new"} {
+	for _, bad := range []string{"", "module=gitlab", "module=gitlab;to=19.0", "module=gitlab;to=19.0.0-ce.0", "module=gitlab;to=latest", "module=zitadel;to=new", "module=evil;to=new", "to=new"} {
 		if _, _, err := ParseUpdate(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -79,17 +80,22 @@ func TestVersionsOfTheInstalledServices(t *testing.T) {
 		"gitlab": {"19.6.3", knownVersion("gitlab")}, "nexus": {"3.98.3", knownVersion("nexus")},
 		"monitoring": {pinned("monitoring"), ""}, "traefik": {"", ""},
 	} {
-		current, available := versionsOf(module, rec.sources["devzone-"+module])
+		current, choices := BuiltinTried().versionsOf(module, rec.sources["devzone-"+module])
+		available := ""
+		if len(choices) > 0 {
+			available = choices[0]
+		}
 		if current != want[0] || available != want[1] {
 			t.Errorf("%s: %q, %q available, want %v", module, current, available, want)
 		}
 	}
+	flawed := BuiltinTried().flawed
 	if !flawed("gitlab", "19.6.3") || flawed("gitlab", "19.6.4") || flawed("gitlab", "19.10.0") || flawed("monitoring", "1.0.0") {
 		t.Error("published flaws not recognised")
 	}
 	// An installation ahead of this agent is not offered a step back.
-	if _, available := versionsOf("nexus", map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"image": map[string]any{"tag": "3.200.0-ubi"}}}}); available != "" {
-		t.Errorf("available = %q", available)
+	if _, choices := BuiltinTried().versionsOf("nexus", map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"image": map[string]any{"tag": "3.200.0-ubi"}}}}); len(choices) != 0 {
+		t.Errorf("choices = %q", choices)
 	}
 }
 
@@ -108,7 +114,7 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 	rec, in, req := outdated(t)
 	ctx := context.Background()
 	gitlab, _ := lookup("gitlab")
-	if err := in.Update(ctx, gitlab, false); err != nil {
+	if err := in.Update(ctx, gitlab, ToNew); err != nil {
 		t.Fatal(err)
 	}
 	rec.volumes[0].InUse, rec.volumes[1].InUse = true, true
@@ -132,7 +138,7 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 	nexus, _ := lookup("nexus")
 	for name, err := range map[string]error{
 		"install": in.Start(ctx, req), "remove": in.Remove(ctx, nexus, false),
-		"standby": in.Standby(ctx, nexus, true), "update": in.Update(ctx, nexus, false),
+		"standby": in.Standby(ctx, nexus, true), "update": in.Update(ctx, nexus, ToNew),
 	} {
 		if !errors.Is(err, ErrBusy) {
 			t.Errorf("%s during the update: %v", name, err)
@@ -163,12 +169,12 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 	if version(rec, "nexus") != "3.98.3" {
 		t.Error("another service was updated")
 	}
-	if err := in.Update(ctx, gitlab, false); !errors.Is(err, ErrNoVersion) {
+	if err := in.Update(ctx, gitlab, ToNew); !errors.Is(err, ErrNoVersion) {
 		t.Errorf("up to date: %v", err)
 	}
 
 	// Going back puts the copy back, then the saved version.
-	if err := in.Update(ctx, gitlab, true); err != nil {
+	if err := in.Update(ctx, gitlab, ToPrevious); err != nil {
 		t.Fatal(err)
 	}
 	u = advance(t, in, "gitlab")
@@ -187,7 +193,7 @@ func TestUpdateCopiesTheDataThenStartsTheNewVersion(t *testing.T) {
 func TestAFailedCopyLeavesTheServiceAsItWas(t *testing.T) {
 	rec, in, _ := outdated(t)
 	gitlab, _ := lookup("gitlab")
-	if err := in.Update(context.Background(), gitlab, false); err != nil {
+	if err := in.Update(context.Background(), gitlab, ToNew); err != nil {
 		t.Fatal(err)
 	}
 	u := advance(t, in, "gitlab")
@@ -199,7 +205,7 @@ func TestAFailedCopyLeavesTheServiceAsItWas(t *testing.T) {
 	if version(rec, "gitlab") != "19.6.3" || rec.hibernated["gitlab/gitlab-db"] || rec.scaled[len(rec.scaled)-1] != "gitlab/devzone-gitlab=1" {
 		t.Errorf("not started again as it was: %s %v", version(rec, "gitlab"), rec.scaled)
 	}
-	if err := in.Update(context.Background(), gitlab, false); err != nil {
+	if err := in.Update(context.Background(), gitlab, ToNew); err != nil {
 		t.Errorf("cannot be tried again: %v", err)
 	}
 }
@@ -213,7 +219,7 @@ func TestAnInterruptedReturnOnlyAllowsAnotherReturn(t *testing.T) {
 	if err := in.saveUpdates(ctx, map[string]serviceUpdate{"gitlab": saved}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.Update(ctx, gitlab, true); err != nil {
+	if err := in.Update(ctx, gitlab, ToPrevious); err != nil {
 		t.Fatal(err)
 	}
 	u := advance(t, in, "gitlab")
@@ -222,13 +228,13 @@ func TestAnInterruptedReturnOnlyAllowsAnotherReturn(t *testing.T) {
 		t.Fatalf("started on half the data: %+v %v", u, rec.scaled)
 	}
 	rec.asleep = map[string]bool{"devzone-gitlab": true}
-	if err := in.Update(ctx, gitlab, false); !errors.Is(err, ErrBusy) {
+	if err := in.Update(ctx, gitlab, ToNew); !errors.Is(err, ErrBusy) {
 		t.Errorf("update: %v", err)
 	}
 	if err := in.Standby(ctx, gitlab, false); !errors.Is(err, ErrBusy) {
 		t.Errorf("wake up: %v", err)
 	}
-	if err := in.Update(ctx, gitlab, true); err != nil {
+	if err := in.Update(ctx, gitlab, ToPrevious); err != nil {
 		t.Errorf("another return: %v", err)
 	}
 }
@@ -237,7 +243,7 @@ func TestAStepThatLastsTooLongEnds(t *testing.T) {
 	rec, in, _ := outdated(t)
 	gitlab, _ := lookup("gitlab")
 	rec.volumes[0].InUse = true
-	if err := in.Update(context.Background(), gitlab, false); err != nil {
+	if err := in.Update(context.Background(), gitlab, ToNew); err != nil {
 		t.Fatal(err)
 	}
 	advance(t, in, "gitlab")
@@ -253,7 +259,7 @@ func TestAServiceWithoutVolumeIsUpdatedWithoutACopy(t *testing.T) {
 	rec.volumes = nil
 	rec.sources["devzone-monitoring"]["targetRevision"] = "1.0.0"
 	m, _ := lookup("monitoring")
-	if err := in.Update(context.Background(), m, false); err != nil {
+	if err := in.Update(context.Background(), m, ToNew); err != nil {
 		t.Fatal(err)
 	}
 	var u serviceUpdate
@@ -269,19 +275,19 @@ func TestUpdateRefusals(t *testing.T) {
 	rec, in, _ := outdated(t)
 	ctx := context.Background()
 	gitlab, _ := lookup("gitlab")
-	if err := in.Update(ctx, gitlab, true); !errors.Is(err, ErrNoVersion) {
+	if err := in.Update(ctx, gitlab, ToPrevious); !errors.Is(err, ErrNoVersion) {
 		t.Errorf("nothing to go back to: %v", err)
 	}
 	rec.asleep = map[string]bool{"devzone-gitlab": true}
-	if err := in.Update(ctx, gitlab, false); !errors.Is(err, ErrAsleep) {
+	if err := in.Update(ctx, gitlab, ToNew); !errors.Is(err, ErrAsleep) {
 		t.Errorf("asleep: %v", err)
 	}
 	delete(rec.sources, "devzone-gitlab")
-	if err := in.Update(ctx, gitlab, false); !errors.Is(err, ErrNotInstalled) {
+	if err := in.Update(ctx, gitlab, ToNew); !errors.Is(err, ErrNotInstalled) {
 		t.Errorf("absent: %v", err)
 	}
 	in.phase = PhaseInstalling
-	if err := in.Update(ctx, gitlab, false); !errors.Is(err, ErrBusy) {
+	if err := in.Update(ctx, gitlab, ToNew); !errors.Is(err, ErrBusy) {
 		t.Errorf("during an installation: %v", err)
 	}
 }
