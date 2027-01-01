@@ -46,6 +46,11 @@ func (f *fakeBase) Configure(_ context.Context, m bootstrap.Module, s bootstrap.
 	return f.configureErr
 }
 
+func (f *fakeBase) SetMemoryPolicy(_ context.Context, p bootstrap.MemoryPolicy) error {
+	f.configured = append(f.configured, "memory "+p.String())
+	return f.configureErr
+}
+
 func (f *fakeBase) Update(_ context.Context, m bootstrap.Module, to string) error {
 	f.updated = append(f.updated, m.Name+" to="+to)
 	return f.updateErr
@@ -225,6 +230,32 @@ func TestSettingsAnswer(t *testing.T) {
 				t.Errorf("answer = %+v", resp)
 			}
 			if resp.Accepted && (len(tt.base.configured) != 1 || tt.base.configured[0] != "gitlab 7200;on") {
+				t.Errorf("configured = %v", tt.base.configured)
+			}
+		})
+	}
+}
+
+func TestMemoryPolicyAnswer(t *testing.T) {
+	for _, tt := range []struct {
+		name, params, err string
+		base              *fakeBase
+	}{
+		{"policy", "memory=off;limit=80", "", &fakeBase{allowed: true}},
+		{"refused without the opt-in", "memory=off;limit=80", "not_allowed", &fakeBase{}},
+		{"refused out of bounds", "memory=on;limit=10", "invalid_modules", &fakeBase{allowed: true}},
+		{"cluster failure", "memory=off;limit=80", "failed", &fakeBase{allowed: true, configureErr: errors.New("boom")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := New(Config{PlatformURL: "https://platform.example", Base: tt.base, Logger: newLogger(&bytes.Buffer{})})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			resp := l.settingsAnswer(context.Background(), instruction.Instruction{Nonce: "n1", Params: tt.params})
+			if resp.Accepted != (tt.err == "") || resp.Error != tt.err {
+				t.Errorf("answer = %+v", resp)
+			}
+			if resp.Accepted && (len(tt.base.configured) != 1 || tt.base.configured[0] != "memory off;80") {
 				t.Errorf("configured = %v", tt.base.configured)
 			}
 		})

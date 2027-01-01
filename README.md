@@ -98,10 +98,17 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   `canSleep` pour chaque module.
 - **Instruction `settings`** : `module=gitlab;idle=7200;economy=on` règle la mémoire d'un service, gardée dans le
   ConfigMap `argocd/devzone-service-settings` : ni un redémarrage ni une mise à jour ne la perdent.
-  `idle` endort GitLab ou Nexus après ce nombre de secondes sans visite (900 à 604800, `0` : jamais, choix de départ) ;
+  `idle` endort GitLab ou Nexus après ce nombre de secondes sans visite (900 à 604800, `0` : jamais) ;
   les visites sont celles que compte Traefik, et un service qui calcule (plus de 300m de CPU) ne dort pas. Un compteur
   illisible vaut une visite. `economy=on` fait tourner GitLab avec moins de processus ; il redémarre.
-  Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`.
+  `idle=auto;economy=auto` rend le service à la gestion automatique.
+  Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`, `automatic`.
+- **Gestion automatique de la mémoire** : active sans rien régler, pour chaque service que personne n'a réglé. Sans visite
+  ni travail, il dort après 30 minutes, ou 15 dès que la mémoire du cluster dépasse la limite (70 % de l'allouable) :
+  un service par minute, le plus gourmand d'abord. GitLab passe en mode économe pendant sa veille, sans être coupé pour
+  cela. L'instruction `settings` avec `memory=off;limit=80` l'arrête ou change la limite (50 à 95). Un réglage choisi pour
+  un service, « jamais » compris, passe toujours avant. Les messages de vie portent `memory` : `automatic`, `limit`,
+  `used`, `total`.
 - **Veille demandée par un administrateur** : elle dure jusqu'à son réveil depuis la console ; une visite montre une page
   qui le dit, sans rien relancer. Seule la veille automatique (annotation `devzone.dev/wakes-on-visit`) finit à la visite.
 - **Réveil à la visite** : pendant une veille automatique, l'agent répond à la place du service (route `devzone-wake-<module>`, page
