@@ -36,7 +36,8 @@ const (
 var stableTag = regexp.MustCompile(`^(\d+\.\d+\.\d+)(-.+)$`)
 
 // pin : version épinglée d'un chart, et le dépôt qui publie les suivantes.
-type pin struct{ name, repo, chart, version string }
+// hold, s'il est donné : première version à ne pas proposer.
+type pin struct{ name, repo, chart, version, hold string }
 
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -65,7 +66,7 @@ func run(ctx context.Context, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		line, err := compare(name, pinned[1], tags)
+		line, err := compare(name, pinned[1], "", tags)
 		if err != nil {
 			return err
 		}
@@ -74,10 +75,11 @@ func run(ctx context.Context, out io.Writer) error {
 		}
 	}
 	repo, version := bootstrap.ArgoCDChart()
-	charts := []pin{{"argo-cd chart", repo, "argo-cd", version}}
+	charts := []pin{{"argo-cd chart", repo, "argo-cd", version, ""}}
+	holds := bootstrap.Holds()
 	for _, m := range bootstrap.Catalog() {
 		if m.Chart != "" {
-			charts = append(charts, pin{m.Name + " chart", m.RepoURL, m.Chart, m.Version})
+			charts = append(charts, pin{m.Name + " chart", m.RepoURL, m.Chart, m.Version, holds[m.Name].From})
 		}
 	}
 	for _, c := range charts {
@@ -89,7 +91,7 @@ func run(ctx context.Context, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.name, err)
 		}
-		line, err := compare(c.name, c.version, published)
+		line, err := compare(c.name, c.version, c.hold, published)
 		if err != nil {
 			return err
 		}
@@ -141,16 +143,22 @@ func chartVersions(body []byte, chart string) ([]string, error) {
 }
 
 // compare rend une ligne si une version stable dépasse celle épinglée. Aucune version stable publiée : la source
-// a changé de forme, c'est une erreur.
-func compare(name, pinned string, published []string) (string, error) {
+// a changé de forme, c'est une erreur. Les versions à partir de hold sont laissées de côté.
+func compare(name, pinned, hold string, published []string) (string, error) {
 	current, err := semver.NewVersion(pinned)
 	if err != nil {
 		return "", fmt.Errorf("%s: pin %q: %w", name, pinned, err)
 	}
+	var limit *semver.Version
+	if hold != "" {
+		if limit, err = semver.NewVersion(hold); err != nil {
+			return "", fmt.Errorf("%s: hold %q: %w", name, hold, err)
+		}
+	}
 	var best *semver.Version
 	for _, p := range published {
 		v, err := semver.NewVersion(p)
-		if err != nil || v.Prerelease() != "" {
+		if err != nil || v.Prerelease() != "" || (limit != nil && !v.LessThan(limit)) {
 			continue
 		}
 		if best == nil || v.GreaterThan(best) {

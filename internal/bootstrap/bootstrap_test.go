@@ -363,7 +363,7 @@ func TestApplicationPinsTheChartAndSyncsAutomatically(t *testing.T) {
 	}
 	rev, _, _ := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
 	repo, _, _ := unstructured.NestedString(app.Object, "spec", "source", "repoURL")
-	if rev != "v1.21.3" || repo != "https://charts.jetstack.io" {
+	if rev != "v1.21.4" || repo != "https://charts.jetstack.io" {
 		t.Errorf("source = %s@%s", repo, rev)
 	}
 	crds, _, _ := unstructured.NestedBool(app.Object, "spec", "source", "helm", "valuesObject", "crds", "enabled")
