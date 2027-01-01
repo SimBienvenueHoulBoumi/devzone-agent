@@ -583,3 +583,12 @@ func TestDatabaseModulesDeclareThePinnedPostgreSQLImage(t *testing.T) {
 		t.Errorf("postgresql = %q", PinnedImage("postgresql"))
 	}
 }
+
+func TestTheSignInReservesItsMemory(t *testing.T) {
+	values := zitadelValues(Request{Domain: "example.org"})
+	for name, holder := range map[string]map[string]any{"zitadel": values, "login": values["login"].(map[string]any)} {
+		if got, _, _ := unstructured.NestedString(holder, "resources", "requests", "memory"); got == "" {
+			t.Errorf("%s reserves no memory", name)
+		}
+	}
+}

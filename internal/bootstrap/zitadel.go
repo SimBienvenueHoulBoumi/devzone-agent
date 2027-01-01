@@ -72,6 +72,8 @@ func zitadelPrepare(ctx context.Context, in *Installer, req Request) error {
 			"imageName":             req.Image(PinnedImage("postgresql")),
 			"instances":             int64(1),
 			"storage":               map[string]any{"size": "5Gi"},
+			"resources":             memoryBounds("512Mi", "1Gi"),
+			"priorityClassName":     PriorityPlatform,
 			"enableSuperuserAccess": true,
 			"superuserSecret":       map[string]any{"name": "zitadel-db-superuser"},
 			"bootstrap": map[string]any{"initdb": map[string]any{
@@ -127,6 +129,9 @@ func zitadelValues(req Request) map[string]any {
 	annotations, tls := ingressTLS(req, host, "zitadel-tls")
 	login, loginTLS := ingressTLS(req, host, "zitadel-tls")
 	return map[string]any{
+		// Mémoire mesurée au repos : 160 et 130 Mio. Sous pression, le kubelet chasse d'abord les pods au-dessus de leur
+		// demande : sans elle, la connexion tombait la première. Le chart n'a pas de réglage pour la priorité.
+		"resources": memoryBounds("256Mi", "1Gi"),
 		"zitadel": map[string]any{
 			"masterkeySecretName": "zitadel-masterkey",
 			"configSecretName":    "zitadel-config",
@@ -142,7 +147,7 @@ func zitadelValues(req Request) map[string]any {
 			"enabled": true, "className": IngressClass, "annotations": annotations, "tls": tls,
 			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{"path": "/", "pathType": "Prefix"}}}},
 		},
-		"login": map[string]any{"ingress": map[string]any{
+		"login": map[string]any{"resources": memoryBounds("192Mi", "512Mi"), "ingress": map[string]any{
 			"enabled": true, "className": IngressClass, "annotations": login, "tls": loginTLS,
 			"hosts": []any{map[string]any{"host": host, "paths": []any{map[string]any{"path": "/ui/v2/login", "pathType": "Prefix"}}}},
 		}},

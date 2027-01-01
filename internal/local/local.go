@@ -39,6 +39,9 @@ var Services = map[string]int{"gitlab": 5, "nexus": 3, "monitoring": 2}
 // baseMemoryGB : système du cluster, Argo CD, connexion et console.
 const baseMemoryGB = 6
 
+// maxRoomGB : mémoire prise au plus quand la machine en a davantage que les services choisis n'en demandent.
+const maxRoomGB = 16
+
 // ErrForeign : la plateforme trouvée n'a pas été créée par devzonectl up.
 var ErrForeign = errors.New("this platform was not created by devzonectl up: nothing was changed")
 
@@ -72,6 +75,8 @@ type Platform struct {
 	Modules       []string
 	// MemoryGB : mémoire du cluster ; 0, selon les services.
 	MemoryGB int
+	// totalGB : mémoire de la machine, lue par Up ; 0 si elle est illisible.
+	totalGB int
 	// Yes : accord donné d'avance.
 	Yes bool
 	// NoUpdateCheck : la console installée ne cherche pas les nouvelles versions.
@@ -209,7 +214,17 @@ func (p *Platform) Validate() error {
 	return nil
 }
 
+// memoryGB : mémoire donnée au cluster. Une VM ne s'agrandit pas : sans choix de l'utilisateur, elle prend jusqu'à la
+// moitié de la machine, pour qu'un service puisse être ajouté plus tard.
 func (p *Platform) memoryGB() int {
+	if p.MemoryGB != 0 {
+		return p.MemoryGB
+	}
+	return max(p.neededGB(), min(p.totalGB/2, maxRoomGB))
+}
+
+// neededGB : le choix de l'utilisateur, sinon ce que demandent les services.
+func (p *Platform) neededGB() int {
 	if p.MemoryGB != 0 {
 		return p.MemoryGB
 	}
@@ -254,7 +269,9 @@ func (p *Platform) Up(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	if err := p.preflight(ctx, found); err != nil {
+	total, memoryErr := p.memoryTotalGB(ctx)
+	p.totalGB = total
+	if err := p.preflight(ctx, found, memoryErr); err != nil {
 		return err
 	}
 	if !state.Installed {
