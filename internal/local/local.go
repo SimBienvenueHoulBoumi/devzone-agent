@@ -101,8 +101,9 @@ type Platform struct {
 	// Poll : délai entre deux lectures d'état.
 	Poll time.Duration
 	// probe : le nom répond en HTTPS, avec l'autorité et sans erreur ; busy : un programme écoute déjà sur ce port.
-	probe func(ctx context.Context, addr, host string, ca []byte) error
-	busy  func(addr string) bool
+	probe    func(ctx context.Context, addr, host string, ca []byte) error
+	argoWait time.Duration // attente d'Argo CD avant de continuer sans lui
+	busy     func(addr string) bool
 }
 
 // marker : trace laissée dans le profil minikube ; elle disparaît avec lui (minikube delete).
@@ -117,6 +118,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$`)
 // New prépare une plateforme avec les vérifications réelles du réseau.
 func New(p Platform) *Platform {
 	p.probe, p.busy, p.CPUs = probeHTTP, portBusy, runtime.NumCPU()
+	p.argoWait = argoWait
 	return &p
 }
 

@@ -16,6 +16,8 @@ const (
 	// forwardWait couvre aussi le redémarrage de la console et de la connexion après un arrêt.
 	forwardWait = 6 * time.Minute
 	caWait      = 2 * time.Minute
+	// argoWait : au-delà, l'adresse d'Argo CD n'a sans doute pas été publiée, et la plateforme marche sans elle.
+	argoWait = 3 * time.Minute
 )
 
 func (p *Platform) forwardLabel() string { return "io.devzone.local.forward." + p.Name }
@@ -79,6 +81,17 @@ func (p *Platform) openAccess(ctx context.Context, c Cluster) error {
 		return fmt.Errorf("%w; see %s", err, filepath.Join(p.dir(), "forward.log"))
 	}
 	p.say("✔ the console and the sign-in page answer")
+	// La console y mène : annoncer « prêt » avant qu'il réponde ferait ouvrir une page d'erreur après un redémarrage. Pas
+	// bloquant : l'installation peut se terminer sans cette adresse, avec un avertissement.
+	if err := p.wait(ctx, p.argoWait, "Argo CD", func(ctx context.Context) (bool, error) {
+		err := p.probe(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(p.HTTPSPort)), "argocd."+p.Domain, ca)
+		return err == nil, err
+	}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		p.say("⚠ Argo CD does not answer yet; everything else works")
+	}
 	if !p.MachineAccess {
 		return nil
 	}
