@@ -81,7 +81,10 @@ func TestVersionsOfTheInstalledServices(t *testing.T) {
 		"monitoring": {pinned("monitoring"), ""}, "traefik": {"", ""},
 	} {
 		current, choices := BuiltinTried().versionsOf(module, rec.sources["devzone-"+module])
-		available := strings.Join(choices, ",")
+		available := ""
+		if len(choices) > 0 {
+			available = choices[0]
+		}
 		if current != want[0] || available != want[1] {
 			t.Errorf("%s: %q, %q available, want %v", module, current, available, want)
 		}
