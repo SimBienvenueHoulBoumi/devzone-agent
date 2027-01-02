@@ -14,6 +14,8 @@ const (
 	// automaticIdle : délai sans activité d'un service dont personne n'a réglé la veille ; tightIdle, quand la mémoire
 	// manque. Pourquoi pas moins : GitLab met plusieurs minutes à revenir.
 	automaticIdle, tightIdle = 30 * time.Minute, minIdle
+	// roomIdle : ce délai quand un autre service démarre et que les deux ne tiennent pas ensemble.
+	roomIdle = settled
 	// defaultLimit : part de la mémoire du cluster, en pour cent, au-delà de laquelle elle manque.
 	defaultLimit = 70
 	// minLimit : le socle seul dépasse le tiers d'une petite machine ; plus bas, la mémoire manquerait toujours.
@@ -73,9 +75,27 @@ type MemoryStatus struct {
 	Total     int64 `json:"total,omitempty"`
 }
 
-// tight : la mémoire du cluster dépasse la limite choisie.
-func (m MemoryStatus) tight() bool {
-	return m.Total > 0 && float64(m.Used)*100 >= float64(m.Total)*float64(m.Limit)
+// tight : la mémoire du cluster, et coming qu'un service qui démarre va prendre, dépassent la limite choisie.
+func (m MemoryStatus) tight(coming int64) bool {
+	return m.Total > 0 && float64(m.Used+coming)*100 >= float64(m.Total)*float64(m.Limit)
+}
+
+// awakeMemory : mémoire d'un service réveillé, base comprise. Mesurée pour GitLab en mode économe (2,8 Gio) ; pour Nexus,
+// entre sa réservation (1,5 Gio) et sa limite (3 Gio). Un service de standbyWorkloads est ici (vérifié par un test).
+var awakeMemory = map[string]int64{"gitlab": 3 << 30, "nexus": 2 << 30}
+
+// comingMemory : ce qu'un service qui démarre va encore prendre.
+func comingMemory(module string, used int64) int64 { return max(0, awakeMemory[module]-used) }
+
+// shortDelay : délai d'un service que personne n'a réglé quand la mémoire manque ; 0, elle ne manque pas.
+func (m MemoryStatus) shortDelay(coming int64) time.Duration {
+	switch {
+	case coming > 0 && m.tight(coming):
+		return roomIdle
+	case m.tight(0):
+		return tightIdle
+	}
+	return 0
 }
 
 // memoryReader : mémoire utilisée et allouable du cluster. Sans elle, la limite ne joue pas.
@@ -200,15 +220,16 @@ type sleepCandidate struct {
 	early bool
 }
 
-// dueForSleep : le service a dépassé son délai. Le manque de mémoire ne raccourcit que celui que personne n'a choisi.
-func dueForSleep(s ServiceSettings, idle time.Duration, tight bool) (due, early bool) {
+// dueForSleep : le service a dépassé son délai. Le manque de mémoire (short, 0 sans lui) ne raccourcit que celui que
+// personne n'a choisi.
+func dueForSleep(s ServiceSettings, idle, short time.Duration) (due, early bool) {
 	if s.Idle <= 0 {
 		return false, false
 	}
 	if idle >= s.Idle {
 		return true, false
 	}
-	early = s.Automatic && tight && idle >= tightIdle
+	early = s.Automatic && short > 0 && idle >= short
 	return early, early
 }
 

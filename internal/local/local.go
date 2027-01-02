@@ -39,8 +39,9 @@ var Services = map[string]int{"gitlab": 5, "nexus": 3, "monitoring": 2}
 // baseMemoryGB : système du cluster, Argo CD, connexion et console.
 const baseMemoryGB = 6
 
-// maxRoomGB : mémoire prise au plus quand la machine en a davantage que les services choisis n'en demandent.
-const maxRoomGB = 16
+// maxRoomGB : mémoire prise au plus quand la machine en a davantage que les services choisis n'en demandent. Pourquoi pas
+// plus : une VM remplit de cache tout ce qu'elle reçoit et ne le rend pas à macOS.
+const maxRoomGB = 12
 
 // ErrForeign : la plateforme trouvée n'a pas été créée par devzonectl up.
 var ErrForeign = errors.New("this platform was not created by devzonectl up: nothing was changed")

@@ -105,7 +105,8 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   Refus : ceux de `standby`. Les messages de vie portent `memory`, `idleSince`, `idleAfter`, `economy`, `canEconomize`, `automatic`.
 - **Gestion automatique de la mémoire** : active sans rien régler, pour chaque service que personne n'a réglé. Sans visite
   ni travail, il dort après 30 minutes, ou 15 dès que la mémoire du cluster dépasse la limite (70 % de l'allouable) :
-  un service par minute, le plus gourmand d'abord. GitLab passe en mode économe pendant sa veille, sans être coupé pour
+  un service par minute, le plus gourmand d'abord. Quand un service endormi est ouvert et que la limite serait dépassée, un
+  autre, inutilisé depuis 5 minutes, lui laisse aussitôt la place. GitLab passe en mode économe pendant sa veille, sans être coupé pour
   cela. L'instruction `settings` avec `memory=off;limit=80` l'arrête ou change la limite (50 à 95). Un réglage choisi pour
   un service, « jamais » compris, passe toujours avant. Les messages de vie portent `memory` : `automatic`, `limit`,
   `used`, `total`.
