@@ -172,6 +172,7 @@ type Installer struct {
 	policyRead              bool
 	memoryUsed, memoryTotal int64
 	economized              map[string]bool
+	cache                   cacheState
 	// savedActivity : ce que le cluster garde des activités ; KeepStandby seul y touche.
 	savedActivity map[string]string
 	// domain : domaine en place, pour les messages de vie.

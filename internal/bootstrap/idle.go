@@ -360,6 +360,13 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 	}
 	// Après la boucle : un service qui démarre compte, quel que soit l'ordre de lecture.
 	short := memory.shortDelay(coming)
+	// Le cache d'abord : un service ne s'endort avant son délai que si la mémoire manque encore ensuite. Un service qui
+	// démarre, lui, n'attend pas.
+	recent, err := in.freeCache(ctx, memory, short > 0, logger)
+	errs = append(errs, err)
+	if recent && coming == 0 {
+		short = 0
+	}
 	var candidates []sleepCandidate
 	for _, c := range awake {
 		var due bool
