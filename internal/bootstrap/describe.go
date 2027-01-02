@@ -36,8 +36,10 @@ type Description struct {
 	Namespace   string   `json:"namespace"`
 	MemoryBytes int64    `json:"memoryBytes"`
 	Requires    []string `json:"requires"`
-	NeedsDomain bool     `json:"needsDomain"`
-	NeedsIssuer bool     `json:"needsIssuer"`
+	// CanSleep : il rend sa mémoire quand il ne sert pas ; la console ne l'additionne pas à celle des autres.
+	CanSleep    bool `json:"canSleep,omitempty"`
+	NeedsDomain bool `json:"needsDomain"`
+	NeedsIssuer bool `json:"needsIssuer"`
 }
 
 var descriptions = mustDescriptions(catalogFile)
@@ -57,6 +59,7 @@ func mustDescriptions(raw []byte) []Description {
 		}
 		d.Name, d.Namespace, d.MemoryBytes = m.Name, m.Namespace, m.MemoryBytes
 		d.Requires = append([]string{}, m.Requires...)
+		d.CanSleep = standbyWorkloads[m.Name][1] != ""
 		d.NeedsDomain, d.NeedsIssuer = m.NeedsDomain, m.NeedsIssuer
 		out = append(out, d)
 	}
