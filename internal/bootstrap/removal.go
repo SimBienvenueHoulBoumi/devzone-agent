@@ -93,10 +93,12 @@ func (in *Installer) Remove(ctx context.Context, m Module, erase bool) error {
 	}
 	if err := in.cluster.DeleteApplication(ctx, ApplicationName(m)); err != nil {
 		if erase {
+			in.release()
 			return nil // repris par KeepServices.
 		}
 		return err
 	}
+	in.release()
 	if db, ok := serviceDatabases[m.Name]; ok && !erase {
 		return in.cluster.HibernateDatabase(ctx, m.Namespace, db, true)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/inventory"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/link"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/online"
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/pagecache"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/platform"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/register"
 	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/repair"
@@ -41,7 +42,21 @@ const (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == bootstrap.FreeCacheCommand {
+		os.Exit(freeCache())
+	}
 	os.Exit(runMain())
+}
+
+// freeCache frees the cache of the pods of this machine, then ends: the agent starts it in a Job.
+func freeCache() int {
+	freed, err := pagecache.Free(pagecache.Root, "/proc/swaps")
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	fmt.Printf("%d MiB of cache freed\n", freed>>20)
+	return 0
 }
 
 // runMain separates process exit from defers (os.Exit ignores defers).

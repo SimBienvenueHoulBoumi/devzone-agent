@@ -140,6 +140,7 @@ func (in *Installer) setAsleep(ctx context.Context, m Module, asleep, onVisit bo
 	}
 	in.setHeld(m.Name, asleep && !onVisit)
 	if asleep {
+		in.release()
 		return errors.Join(in.scale(ctx, m.Name, 0), in.openDoor(ctx, m.Name))
 	}
 	// Encore : keepAsleep a pu l'arrêter entre-temps, et Argo CD ne relance pas GitLab, dont le chart laisse le nombre vide.
