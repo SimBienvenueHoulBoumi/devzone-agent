@@ -116,6 +116,11 @@ func (l *Link) answer(ctx context.Context, conn *websocket.Conn, writeMu *sync.M
 	if err := writeText(ctx, conn, writeMu, payload); err != nil {
 		return fmt.Errorf("send %s response: %w", ins.Action, err)
 	}
+	// The console reads the new state right after the answer.
+	select {
+	case l.due <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
