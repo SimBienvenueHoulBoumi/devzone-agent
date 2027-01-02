@@ -81,7 +81,7 @@ func (m MemoryStatus) tight(coming int64) bool {
 }
 
 // awakeMemory : mémoire d'un service réveillé, base comprise. Mesurée pour GitLab en mode économe (2,8 Gio) ; pour Nexus,
-// entre sa réservation (1,5 Gio) et sa limite (3 Gio). Un service de standbyWorkloads est ici (vérifié par un test).
+// entre sa réservation (1,5 Gio) et sa limite (3 Gio). Un service qui s'endort seul est ici (vérifié par un test).
 var awakeMemory = map[string]int64{"gitlab": 3 << 30, "nexus": 2 << 30}
 
 // comingMemory : ce qu'un service qui démarre va encore prendre.
@@ -158,7 +158,7 @@ func (in *Installer) saveSettings(ctx context.Context, all map[string]ServiceSet
 // automaticSettings : réglages d'un service que personne n'a réglé.
 func (in *Installer) automaticSettings(ctx context.Context, module string, p MemoryPolicy) (ServiceSettings, error) {
 	s := ServiceSettings{Automatic: true}
-	if p.Automatic {
+	if p.Automatic && sleepsAlone(module) {
 		s.Idle = automaticIdle
 	}
 	if !canEconomize(module) {

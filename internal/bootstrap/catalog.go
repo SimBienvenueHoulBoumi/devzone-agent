@@ -217,6 +217,33 @@ var catalog = []Module{
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: gitlabValues, prepare: gitlabPrepare, operands: []string{PinnedImage("postgresql")},
 	},
+	// Bases de données et files de messages des applications (dataservices.go) ; mémoire mesurée, arrondie au-dessus.
+	{
+		Name: "postgresql", RepoURL: dataServiceRepo, Chart: dataServiceChart, Version: pinned("postgresql"),
+		Namespace: "postgresql", MemoryBytes: 256 * mi, Requires: []string{"cloudnative-pg"},
+		values: postgresqlValues, prepare: dataServicePrepare("postgresql"),
+		operands: []string{appImage("postgresql") + ":" + appVersion("postgresql")},
+	},
+	{
+		Name: "mysql", RepoURL: dataServiceRepo, Chart: dataServiceChart, Version: pinned("mysql"),
+		Namespace: "mysql", MemoryBytes: 384 * mi,
+		values: dataServiceValuesOf("mysql"), prepare: dataServicePrepare("mysql"),
+	},
+	{
+		Name: "mongodb", RepoURL: dataServiceRepo, Chart: dataServiceChart, Version: pinned("mongodb"),
+		Namespace: "mongodb", MemoryBytes: 384 * mi,
+		values: dataServiceValuesOf("mongodb"), prepare: dataServicePrepare("mongodb"),
+	},
+	{
+		Name: "rabbitmq", RepoURL: dataServiceRepo, Chart: dataServiceChart, Version: pinned("rabbitmq"),
+		Namespace: "rabbitmq", MemoryBytes: 256 * mi, Requires: []string{"traefik"}, NeedsDomain: true,
+		values: dataServiceValuesOf("rabbitmq"), prepare: dataServicePrepare("rabbitmq"),
+	},
+	{
+		Name: "kafka", RepoURL: dataServiceRepo, Chart: dataServiceChart, Version: pinned("kafka"),
+		Namespace: "kafka", MemoryBytes: 896 * mi, Requires: []string{"traefik"}, NeedsDomain: true,
+		values: dataServiceValuesOf("kafka"), prepare: dataServicePrepare("kafka"),
+	},
 	// Opérateur d'organisations : manifestes kustomize du dépôt public, image publiée sur ghcr au même tag ;
 	// compte Zitadel en lecture seule et son jeton créés dans le cluster (operator.go).
 	{

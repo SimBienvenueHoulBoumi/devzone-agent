@@ -31,6 +31,14 @@ func TestMirrorYAMLCoversEveryChartModuleAtItsPinnedVersion(t *testing.T) {
 			t.Errorf("%s: %v", m.Name, err)
 			continue
 		}
+		if m.Name == "postgresql" {
+			// Its only image is the one of the operator, rewritten by Request.Image.
+			raw, _ := json.Marshal(ModuleValues(m, Request{Registry: testRegistry}))
+			if !strings.Contains(string(raw), `"imageName":"`+testRegistry+`/ghcr.io/`) {
+				t.Errorf("postgresql: public image: %s", raw)
+			}
+			continue
+		}
 		raw, _ := json.Marshal(values)
 		if strings.Contains(string(raw), MirrorPlaceholder) || !strings.Contains(string(raw), testRegistry+"/") {
 			t.Errorf("%s: placeholder not replaced: %s", m.Name, raw)

@@ -135,7 +135,7 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   puis une Application Argo CD par module. Argo CD déploie ensuite les modules en
   GitOps, synchronisation automatique.
 - **Catalogue fermé** (`internal/bootstrap/catalog.go`) : traefik, cert-manager,
-  cloudnative-pg, kyverno, harbor, zitadel, sso, nexus, monitoring, gitlab, devzone-org-operator ; charts aux versions
+  cloudnative-pg, kyverno, harbor, zitadel, sso, nexus, monitoring, gitlab, postgresql, mysql, mongodb, rabbitmq, kafka, devzone-org-operator ; charts aux versions
   éprouvées par la plateforme (Nexus CE : chart communautaire `stevehipwell/nexus3`, le
   chart officiel imposant la licence Pro ; monitoring : `kube-prometheus-stack` de la
   communauté Prometheus, sans Alertmanager ni composants du plan de contrôle injoignables
@@ -161,6 +161,14 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   publique ni destinataire : la console lit ses alertes en cours. Avec une connexion de plateforme (sso, ou celle
   adoptée) et un émetteur, Grafana s'ouvre sans autre mot de passe pour les porteurs du rôle `grafana-user`, donné dans
   la console ; un `superadmin` l'administre, les autres lisent.
+- **Bases de données et files de messages (facultatives)** : `postgresql` (base CloudNativePG), `mysql`, `mongodb`,
+  `rabbitmq` et `kafka` (mode KRaft, page web Kafbat UI), une instance chacun, images officielles. Joints depuis le
+  cluster seulement ; la console dit comment (`connection` du catalogue). Compte : Secret `access` du namespace du
+  service. Les pages web de RabbitMQ et de Kafka n'ont d'adresse que derrière la connexion de la plateforme (rôles
+  `rabbitmq-user` et `kafka-user`). Ils ne s'endorment qu'à la main : leurs connexions ne passent pas par Traefik, rien
+  ne dit qu'une application s'en sert.
+- **Effacement** : les volumes d'un service sont vidés par un Job avant la suppression de son namespace, le stockage de
+  minikube oubliant ses volumes quand la machine redémarre.
 - **Secrets générés dans le cluster** : mots de passe des bases, clé maîtresse de
   Zitadel, comptes d'administration, tirés par `crypto/rand` et écrits dans des
   Secrets créés seulement s'ils manquent (jamais réécrits). Ils ne quittent pas le

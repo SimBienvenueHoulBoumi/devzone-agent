@@ -62,12 +62,13 @@ func finishJob(rec *recorder, name string, st JobState) { rec.jobs[name] = st }
 
 func TestParseUpdate(t *testing.T) {
 	for params, want := range map[string]string{"module=gitlab;to=new": ToNew, "module=monitoring;to=new": ToNew,
-		"module=nexus;to=previous": ToPrevious, "module=gitlab;to=19.7.0": "19.7.0"} {
+		"module=nexus;to=previous": ToPrevious, "module=gitlab;to=19.7.0": "19.7.0",
+		"module=postgresql;to=18.8": "18.8"} {
 		if _, to, err := ParseUpdate(params); err != nil || to != want {
 			t.Errorf("%q: to %v, err %v", params, to, err)
 		}
 	}
-	for _, bad := range []string{"", "module=gitlab", "module=gitlab;to=19.0", "module=gitlab;to=19.0.0-ce.0", "module=gitlab;to=latest", "module=zitadel;to=new", "module=evil;to=new", "to=new"} {
+	for _, bad := range []string{"", "module=gitlab", "module=gitlab;to=19.0", "module=postgresql;to=18.8.0", "module=gitlab;to=19.0.0-ce.0", "module=gitlab;to=latest", "module=zitadel;to=new", "module=evil;to=new", "to=new"} {
 		if _, _, err := ParseUpdate(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}

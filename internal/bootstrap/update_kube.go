@@ -4,6 +4,7 @@ import (
 	"context"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -117,6 +118,22 @@ func (k *Kube) WorkloadImages(ctx context.Context, namespace, name string) ([]st
 		}
 	}
 	return out, nil
+}
+
+// Database : prête quand l'opérateur fait tourner toutes ses instances avec l'image demandée, hors d'une mise en veille.
+func (k *Kube) Database(ctx context.Context, namespace, name string) (string, bool, error) {
+	db, err := k.dyn.Resource(databaseResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			err = nil
+		}
+		return "", false, err
+	}
+	image, _, _ := unstructured.NestedString(db.Object, "spec", "imageName")
+	running, _, _ := unstructured.NestedString(db.Object, "status", "image")
+	wanted, _, _ := unstructured.NestedInt64(db.Object, "spec", "instances")
+	ready, _, _ := unstructured.NestedInt64(db.Object, "status", "readyInstances")
+	return image, running == image && wanted > 0 && ready == wanted && db.GetAnnotations()[hibernationAnnotation] != "on", nil
 }
 
 // WorkloadReady : au moins une réplique prête, et toutes dans la dernière révision.

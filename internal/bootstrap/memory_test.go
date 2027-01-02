@@ -206,7 +206,7 @@ func TestNoRoomIsMadeWithoutNeed(t *testing.T) {
 
 func TestTheMemoryOfEveryServiceThatSleepsIsKnown(t *testing.T) {
 	for module := range standbyWorkloads {
-		if awakeMemory[module] == 0 {
+		if sleepsAlone(module) && awakeMemory[module] == 0 {
 			t.Errorf("no memory for %q", module)
 		}
 	}

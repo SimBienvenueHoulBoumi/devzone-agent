@@ -32,6 +32,8 @@ type Description struct {
 	Entry   string        `json:"entry,omitempty"`
 	Secret  string        `json:"secret,omitempty"`
 	Roles   []ServiceRole `json:"roles,omitempty"`
+	// Connection : comment une application le joint ; absent d'un service qui s'ouvre dans un navigateur.
+	Connection *Connection `json:"connection,omitempty"`
 	// Tirés du module lui-même.
 	Namespace   string   `json:"namespace"`
 	MemoryBytes int64    `json:"memoryBytes"`
@@ -59,7 +61,8 @@ func mustDescriptions(raw []byte) []Description {
 		}
 		d.Name, d.Namespace, d.MemoryBytes = m.Name, m.Namespace, m.MemoryBytes
 		d.Requires = append([]string{}, m.Requires...)
-		d.CanSleep = standbyWorkloads[m.Name][1] != ""
+		d.CanSleep = sleepsAlone(m.Name)
+		d.Connection = connectionOf(m.Name)
 		d.NeedsDomain, d.NeedsIssuer = m.NeedsDomain, m.NeedsIssuer
 		out = append(out, d)
 	}

@@ -27,6 +27,10 @@ func (in *Installer) openDoor(ctx context.Context, module string) error {
 	if in.doorOpen(module) {
 		return nil
 	}
+	if m, _ := lookup(module); !m.NeedsDomain {
+		// Sans page web, il n'y a pas de visite à attendre.
+		return nil
+	}
 	req, known, err := in.installedRequest(ctx)
 	if err != nil || !known {
 		return err
