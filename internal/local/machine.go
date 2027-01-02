@@ -31,7 +31,7 @@ const (
 
 // hostPrefixes : adresses des services, ceux qui s'ajoutent plus tard depuis la console compris (/etc/hosts ne
 // connaît pas de joker).
-var hostPrefixes = []string{"", "auth.", "zitadel.", "argocd.", "gitlab.", "nexus.", "grafana."}
+var hostPrefixes = []string{"", "auth.", "zitadel.", "argocd.", "gitlab.", "nexus.", "grafana.", "rabbitmq.", "kafka."}
 
 var domainRe = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
 

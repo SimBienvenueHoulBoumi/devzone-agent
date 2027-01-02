@@ -19,7 +19,27 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/SimBienvenueHoulBoumi/devzone-agent/internal/bootstrap"
 )
+
+// A service added to the catalog without its name here installs, then cannot be reached from the browser.
+func TestEveryPublishedServiceHasItsName(t *testing.T) {
+	block := Access{Domain: "a.test"}.hosts()
+	for service := range Services {
+		m, err := bootstrap.ParseModule("module=" + service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := m.Name
+		if host == "monitoring" {
+			host = "grafana"
+		}
+		if m.NeedsDomain && !strings.Contains(block, "127.0.0.1 "+host+".a.test\n") {
+			t.Errorf("%s publishes %s.<domain>, unknown to the machine", m.Name, host)
+		}
+	}
+}
 
 func TestTheHostsBlockLeavesOtherLinesAlone(t *testing.T) {
 	block := Access{Domain: "devzone.internal"}.hosts()

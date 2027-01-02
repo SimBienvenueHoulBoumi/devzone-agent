@@ -21,7 +21,8 @@ le **bootstrap du socle** sur accord explicite du propriétaire du cluster (voir
    `Update`. Une réponse sans clé publique valide est refusée.
 2. **Liaison** : l'agent ouvre un WebSocket sortant vers `/api/agents/connect`,
    avec `Authorization: Bearer <agentToken>`, et envoie un battement toutes les
-   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`, `profile`). En cas de coupure, il
+   15 s (`type`, `kubeVersion`, `nodes`, `agentVersion`, `profile`), toutes les 3 s pendant qu'un
+   service s'installe, démarre, se met à jour ou se retire, et aussitôt après une instruction. En cas de coupure, il
    se reconnecte avec un délai croissant : 1 s, 2 s, 4 s… plafonné à 60 s. Le
    délai repart de 1 s après une session réussie.
    **Profil du cluster** (dès le premier battement, relu toutes les 10 min au plus) :

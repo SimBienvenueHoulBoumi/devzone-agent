@@ -111,7 +111,7 @@ images:
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
   sentinel: "v0.42.0"
-  sentinel-web: "v0.57.0"
+  sentinel-web: "v0.58.0"
 # Plateforme locale (devzonectl up) : mêmes versions que infra-ansible.
 local:
   kubernetes: "v1.33.1"
