@@ -161,3 +161,56 @@ func TestANewGitlabIsEconomical(t *testing.T) {
 		t.Errorf("secret = %s", rec.last["Secret gitlab/gitlab-omnibus"])
 	}
 }
+
+// waking puts Nexus to sleep, then back to starting after a visit, next to a GitLab unused for idle.
+func waking(t *testing.T, idle time.Duration, prepare func(*measured, *Installer)) *measured {
+	t.Helper()
+	c, in, pass := watched(t)
+	c.total, c.used = 10<<30, 6<<30
+	c.usages = map[string]Usage{"gitlab": {Memory: 3 << 30}}
+	c.asleep = map[string]bool{"devzone-nexus": true}
+	if prepare != nil {
+		prepare(c, in)
+	}
+	pass(0)
+	pass(idle)
+	if slices.Contains(c.scaled, gitlabStopped) {
+		t.Fatal("GitLab stopped although nothing needed its memory")
+	}
+	c.asleep, c.unready = nil, map[string]bool{"nexus/" + nexusService: true}
+	pass(0)
+	return c
+}
+
+func TestAnUnusedServiceMakesRoomForTheOneBeingOpened(t *testing.T) {
+	if c := waking(t, roomIdle, nil); !slices.Contains(c.scaled, gitlabStopped) {
+		t.Errorf("scaled = %v, want GitLab stopped", c.scaled)
+	}
+}
+
+func TestNoRoomIsMadeWithoutNeed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		idle    time.Duration
+		prepare func(*measured, *Installer)
+	}{
+		"in use a moment ago": {roomIdle - time.Second, nil},
+		"room for both":       {roomIdle, func(c *measured, _ *Installer) { c.total = 16 << 30 }},
+		"chosen delay":        {roomIdle, func(_ *measured, in *Installer) { configure(t, in, "module=gitlab;idle=3600;economy=off") }},
+		"turned off":          {roomIdle, func(_ *measured, in *Installer) { policy(t, in, "memory=off;limit=70") }},
+	} {
+		if c := waking(t, tc.idle, tc.prepare); slices.Contains(c.scaled, gitlabStopped) {
+			t.Errorf("%s: GitLab stopped", name)
+		}
+	}
+}
+
+func TestTheMemoryOfEveryServiceThatSleepsIsKnown(t *testing.T) {
+	for module := range standbyWorkloads {
+		if awakeMemory[module] == 0 {
+			t.Errorf("no memory for %q", module)
+		}
+	}
+	if got := comingMemory("nexus", 5<<30); got != 0 {
+		t.Errorf("coming = %d for a service already above its usual memory", got)
+	}
+}
