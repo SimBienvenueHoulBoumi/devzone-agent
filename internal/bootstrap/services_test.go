@@ -107,6 +107,45 @@ func TestErasureSurvivesARestartAndEndsWithTheNamespace(t *testing.T) {
 	}
 }
 
+// The storage of minikube forgets its volumes when the machine restarts: a reinstalled service found its old files.
+func TestErasureEmptiesTheVolumesFirst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end    JobState
+		failed bool
+	}{"emptied": {JobState{Done: true}, false}, "unreadable volume": {JobState{Failed: true, Message: "read-only"}, true}} {
+		rec, _, in, _ := installed(t)
+		ctx := context.Background()
+		m, _ := lookup("gitlab")
+		rec.volumes, rec.jobs = []Volume{{Name: "data-devzone-gitlab-0", InUse: true}, {Name: copyClaim}}, map[string]JobState{}
+		if err := in.Remove(ctx, m, true); err != nil {
+			t.Fatal(err)
+		}
+		delete(rec.sources, "devzone-gitlab")
+		job := "Job gitlab/" + eraseJob
+		if err := in.finishErasures(ctx); err != nil || rec.last[job] != "" || !rec.hibernated["gitlab/gitlab-db"] {
+			t.Fatalf("%s: the service still writes: %v", name, err)
+		}
+		rec.volumes[0].InUse = false
+		if err := in.finishErasures(ctx); err != nil || len(rec.erased) != 0 {
+			t.Fatalf("%s: namespace deleted before its volumes are empty: %v", name, err)
+		}
+		if spec := rec.last[job]; !strings.Contains(spec, "data-devzone-gitlab-0") || !strings.Contains(spec, copyClaim) ||
+			!strings.Contains(spec, "gitlab/gitlab-ce:") || strings.Contains(spec, `"readOnly":true`) {
+			t.Errorf("%s: job = %s", name, spec)
+		}
+		rec.jobs[eraseJob] = tc.end
+		if err := in.finishErasures(ctx); (err != nil) != tc.failed || !slices.Equal(rec.erased, []string{"gitlab"}) {
+			t.Errorf("%s: erased = %v, err = %v", name, rec.erased, err)
+		}
+		// The namespace is going away, its job with it: no other one is asked for.
+		delete(rec.jobs, eraseJob)
+		delete(rec.last, job)
+		if err := in.finishErasures(ctx); err != nil || rec.last[job] != "" {
+			t.Errorf("%s: second job, or %v", name, err)
+		}
+	}
+}
+
 func TestErasureRefusesASharedNamespace(t *testing.T) {
 	for name, share := range map[string]func(*recorder){
 		"helm release":        func(r *recorder) { r.helm["nexus"] = true },
