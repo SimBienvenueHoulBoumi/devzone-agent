@@ -205,10 +205,10 @@ var catalog = []Module{
 		values: monitoringValues, prepare: monitoringPrepare,
 	},
 	// GitLab : image Omnibus officielle par le chart générique app-template ; base CloudNativePG, compte root
-	// généré dans le cluster (gitlab.go). Mémoire : GitLab (4 Gio demandés) et sa base.
+	// généré dans le cluster (gitlab.go). Mémoire : 4 Gio demandés ; 3,6 mesurés au plus, base comprise.
 	{
 		Name: "gitlab", RepoURL: "https://bjw-s-labs.github.io/helm-charts", Chart: "app-template", Version: pinned("gitlab"),
-		Namespace: gitlabNamespace, MemoryBytes: 5 * 1024 * mi,
+		Namespace: gitlabNamespace, MemoryBytes: 4 * 1024 * mi,
 		Requires: []string{"traefik", "cloudnative-pg"}, NeedsDomain: true,
 		values: gitlabValues, prepare: gitlabPrepare, operands: []string{PinnedImage("postgresql")},
 	},

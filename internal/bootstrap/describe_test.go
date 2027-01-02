@@ -52,3 +52,12 @@ func TestDescriptionsRefuseAGap(t *testing.T) {
 		}()
 	}
 }
+
+// The console counts once the services that sleep in turn: each one must say so.
+func TestTheCatalogTellsWhichServicesSleep(t *testing.T) {
+	for _, d := range descriptions {
+		if want := standbyWorkloads[d.Name][1] != ""; d.CanSleep != want {
+			t.Errorf("%s: canSleep = %t, want %t", d.Name, d.CanSleep, want)
+		}
+	}
+}
