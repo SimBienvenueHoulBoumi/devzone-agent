@@ -139,3 +139,10 @@ func (in *Installer) applyPriorityPolicies(ctx context.Context, req Request) err
 	}
 	return nil
 }
+
+// singleInstance règle une base sans réplica. Pourquoi : CloudNativePG garde 512 Mo de journaux pour un réplica en
+// retard ; sans réplica, ils ne font qu'occuper le disque et son cache, compté dans la mémoire du service. Ceux qu'une
+// reprise après panne ou une sauvegarde demande sont gardés par d'autres règles.
+func singleInstance() map[string]any {
+	return map[string]any{"parameters": map[string]any{"wal_keep_size": "64MB"}}
+}
