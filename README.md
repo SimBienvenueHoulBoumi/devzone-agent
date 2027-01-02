@@ -111,6 +111,12 @@ l'agent, et lui seul, peut impersonner. Sans ce manifeste, rien ne peut être é
   cela. L'instruction `settings` avec `memory=off;limit=80` l'arrête ou change la limite (50 à 95). Un réglage choisi pour
   un service, « jamais » compris, passe toujours avant. Les messages de vie portent `memory` : `automatic`, `limit`,
   `used`, `total`.
+- **Cache des pods** : il compte comme mémoire utilisée alors que le noyau peut le relire. La gestion automatique le libère
+  aux trois quarts quelques minutes après un retrait ou une veille, et dès que la limite est dépassée, avant d'endormir un
+  service plus tôt que prévu ; au plus une fois toutes les 10 minutes. Un Job d'une seconde (`agent free-cache`, root sans
+  privilège, `/sys/fs/cgroup` seul) écrit dans `memory.reclaim` : cgroup v2 et noyau 5.19 au moins, une seule machine.
+  Ailleurs, l'agent le journalise une fois et continue sans. La mémoire des programmes n'est pas touchée, et la machine
+  virtuelle ne rend rien à l'ordinateur.
 - **Veille demandée par un administrateur** : elle dure jusqu'à son réveil depuis la console ; une visite montre une page
   qui le dit, sans rien relancer. Seule la veille automatique (annotation `devzone.dev/wakes-on-visit`) finit à la visite.
 - **Réveil à la visite** : pendant une veille automatique, l'agent répond à la place du service (route `devzone-wake-<module>`, page
