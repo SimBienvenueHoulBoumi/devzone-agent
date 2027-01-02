@@ -302,7 +302,8 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 	}
 	errs := []error{unread, in.readMemory(ctx)}
 	memory := in.memoryStatus()
-	var candidates []sleepCandidate
+	var awake []sleepCandidate
+	var coming int64
 	for module, w := range standbyWorkloads {
 		asleep, found, err := in.cluster.ApplicationAsleep(ctx, ApplicationName(Module{Name: module}))
 		if err != nil {
@@ -341,15 +342,25 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 		if !ready {
 			// Il démarre : la porte reste ouverte jusqu'à ce qu'il réponde, et il n'est pas tenu pour inutile.
 			in.forget(module)
-			opening = opening || in.doorOpen(module)
+			if in.doorOpen(module) {
+				opening = true
+				coming += comingMemory(module, usages[w[0]].Memory)
+			}
 			continue
 		}
 		errs = append(errs, in.closeDoor(ctx, module))
 		// Une mesure manquante vaut activité : un service n'est jamais endormi dans le doute.
 		working := unread != nil || usages[w[0]].CPUMilli >= workingCPU
 		idle := in.measure(module, sumRequests(requests, w[0]), working)
-		if due, early := dueForSleep(settings[module], idle, memory.tight()); due {
-			candidates = append(candidates, sleepCandidate{module, idle, usages[w[0]].Memory, early})
+		awake = append(awake, sleepCandidate{module: module, idle: idle, memory: usages[w[0]].Memory})
+	}
+	// Après la boucle : un service qui démarre compte, quel que soit l'ordre de lecture.
+	short := memory.shortDelay(coming)
+	var candidates []sleepCandidate
+	for _, c := range awake {
+		var due bool
+		if due, c.early = dueForSleep(settings[c.module], c.idle, short); due {
+			candidates = append(candidates, c)
 		}
 	}
 	slices.SortFunc(candidates, func(a, b sleepCandidate) int {

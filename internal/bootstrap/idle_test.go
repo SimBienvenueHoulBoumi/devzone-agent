@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,13 +19,24 @@ type measured struct {
 	requests map[string]float64
 	usages   map[string]Usage
 	err      error
-	// used: part of the memory of the cluster in use, in per cent.
-	used int64
+	// used: memory of the cluster in use, out of total (100 when unset).
+	used, total int64
+	// unready: services that are starting, as namespace/name.
+	unready map[string]bool
+}
+
+func (m *measured) WorkloadReady(ctx context.Context, namespace, name string) (bool, error) {
+	if m.unready[namespace+"/"+name] {
+		return false, nil
+	}
+	return m.recorder.WorkloadReady(ctx, namespace, name)
 }
 
 func (m *measured) Requests(context.Context) (map[string]float64, error) { return m.requests, m.err }
-func (m *measured) ClusterMemory(context.Context) (int64, int64, error)  { return m.used, 100, nil }
-func (m *measured) Usages(context.Context) (map[string]Usage, error)     { return m.usages, nil }
+func (m *measured) ClusterMemory(context.Context) (int64, int64, error) {
+	return m.used, cmp.Or(m.total, 100), nil
+}
+func (m *measured) Usages(context.Context) (map[string]Usage, error) { return m.usages, nil }
 
 // watched is a platform with GitLab and Nexus in place, and a clock moved by the test.
 func watched(t *testing.T) (*measured, *Installer, func(time.Duration)) {
