@@ -27,9 +27,11 @@ import (
 const (
 	connectPath      = "/api/agents/connect"
 	defaultHeartbeat = 15 * time.Second
-	backoffInitial   = time.Second
-	backoffMax       = 60 * time.Second
-	heartbeatType    = "heartbeat"
+	// changingHeartbeat replaces it while the base is changing, so that the console follows an installation.
+	changingHeartbeat = 3 * time.Second
+	backoffInitial    = time.Second
+	backoffMax        = 60 * time.Second
+	heartbeatType     = "heartbeat"
 )
 
 // Clock abstracts the wait between two attempts, for tests.
@@ -92,6 +94,8 @@ type Link struct {
 	cfg      Config
 	url      string
 	verifier *instruction.Verifier
+	// due asks for a heartbeat before its time: an instruction has just changed the state.
+	due chan struct{}
 }
 
 // heartbeat is the message sent every 15 s.
@@ -146,7 +150,7 @@ func New(cfg Config) (*Link, error) {
 			return nil, fmt.Errorf("signing public key: %w", err)
 		}
 	}
-	return &Link{cfg: cfg, url: u.String(), verifier: verifier}, nil
+	return &Link{cfg: cfg, url: u.String(), verifier: verifier, due: make(chan struct{}, 1)}, nil
 }
 
 // Run maintains the link until ctx is canceled, and returns ctx.Err().
@@ -205,31 +209,39 @@ func (l *Link) session(ctx context.Context) (connected bool, err error) {
 		}
 	}()
 
-	ticker := time.NewTicker(l.cfg.HeartbeatInterval)
-	defer ticker.Stop()
 	for {
-		sent, err := l.beat(sessCtx, conn, writeMu)
+		sent, changing, err := l.beat(sessCtx, conn, writeMu)
 		connected = connected || sent
 		if err != nil {
 			return connected, err
 		}
+		delay := l.cfg.HeartbeatInterval
+		if changing {
+			delay = min(delay, changingHeartbeat)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-sessCtx.Done():
+			timer.Stop()
 			return connected, sessCtx.Err()
 		case err := <-readErr:
+			timer.Stop()
 			return connected, fmt.Errorf("read: %w", err)
-		case <-ticker.C:
+		case <-l.due:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
 
 // beat sends a heartbeat. If the cluster state cannot be read, the beat
 // is skipped (and logged) instead of announcing an empty cluster.
-func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) (bool, error) {
+// changing reports that the base will soon be in another state.
+func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) (sent, changing bool, err error) {
 	snap, err := l.cfg.Collector.Snapshot(ctx)
 	if err != nil {
 		l.cfg.Logger.Warn("cluster state unavailable, heartbeat skipped", "err", err)
-		return false, nil
+		return false, false, nil
 	}
 	hb := heartbeat{
 		Type:         heartbeatType,
@@ -250,10 +262,10 @@ func (l *Link) beat(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mut
 	}
 	payload, err := json.Marshal(hb)
 	if err != nil {
-		return false, fmt.Errorf("encode heartbeat: %w", err)
+		return false, false, fmt.Errorf("encode heartbeat: %w", err)
 	}
 	if err := writeText(ctx, conn, writeMu, payload); err != nil {
-		return false, fmt.Errorf("send heartbeat: %w", err)
+		return false, false, fmt.Errorf("send heartbeat: %w", err)
 	}
-	return true, nil
+	return true, hb.Base.Changing(), nil
 }

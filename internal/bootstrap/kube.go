@@ -15,6 +15,7 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -719,6 +720,9 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 			// Arrêté le temps d'une mise à jour, le service n'est pas en veille.
 			Asleep: isAsleep(&app) && !updates[name].active(), CanSleep: standbyWorkloads[name][1] != "", WakesOnVisit: wakesOnVisit(&app),
 			Removing: app.GetDeletionTimestamp() != nil || contains(erasing, name), Erasable: erasable(name), Attention: notices[name] != ""}
+		if r.starting(ctx, app.Object, module) {
+			module.Health = healthProgressing
+		}
 		r.addUsage(&module)
 		st.Modules = append(st.Modules, module)
 	}
@@ -726,6 +730,56 @@ func (r *Reporter) Status(ctx context.Context) *Status {
 		st.Phase = PhaseDone
 	}
 	return st
+}
+
+// healthProgressing : santé d'un service qui démarre, au sens d'Argo CD.
+const healthProgressing = "Progressing"
+
+// starting : le service démarre encore, quoi qu'en dise Argo CD. Pourquoi : il tient un service pour sain dès que ses
+// objets existent, avant son premier pod, et pour manquant avant de les avoir créés.
+func (r *Reporter) starting(ctx context.Context, app map[string]any, st ModuleStatus) bool {
+	m, known := lookup(st.Name)
+	if !known || !erasable(st.Name) || st.Asleep || st.Removing || (st.Update != nil && st.Update.Step != StepFailed) {
+		return false
+	}
+	switch st.Health {
+	case "Missing", "":
+		// Rien n'est encore créé ; un déploiement qui échoue, lui, se dit.
+		phase, _, _ := unstructured.NestedString(app, "status", "operationState", "phase")
+		return phase != "Failed" && phase != "Error"
+	case "Healthy":
+		pods, err := r.kube.CoreV1().Pods(m.Namespace).List(ctx, metav1.ListOptions{})
+		return err == nil && !allReady(pods.Items)
+	default:
+		return false
+	}
+}
+
+// allReady : le service a au moins un pod, et tous sont prêts. Les pods d'un Job, ceux qui s'arrêtent et ceux sans
+// contrôleur (travaux du runner GitLab) ne disent rien du service.
+func allReady(pods []corev1.Pod) bool {
+	seen := false
+	for i := range pods {
+		p := &pods[i]
+		owner := metav1.GetControllerOf(p)
+		if owner == nil || owner.Kind == "Job" || p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		seen = true
+		if !slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
+			return false
+		}
+	}
+	return seen
+}
+
+// Changing : l'état bouge et sera bientôt différent ; il est alors rapporté plus souvent.
+func (s *Status) Changing() bool {
+	return s != nil && (s.Phase == PhaseInstalling || s.Phase == PhaseApplying || slices.ContainsFunc(s.Modules, func(m ModuleStatus) bool {
+		return m.Removing || (erasable(m.Name) && m.Health == healthProgressing) || (m.Update != nil && m.Update.Step != StepFailed)
+	}))
 }
 
 // addUsage ajoute la mémoire d'un service et ses réglages de veille. Les autres modules partagent leur namespace, ou
