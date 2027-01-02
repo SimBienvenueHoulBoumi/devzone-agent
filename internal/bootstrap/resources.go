@@ -146,3 +146,9 @@ func (in *Installer) applyPriorityPolicies(ctx context.Context, req Request) err
 func singleInstance() map[string]any {
 	return map[string]any{"parameters": map[string]any{"wal_keep_size": "64MB"}}
 }
+
+// memoryRequest : mémoire demandée d'un composant, mesurée au repos, sans limite. Pourquoi : un pod qui ne demande rien est
+// évincé en premier, et l'ordonnanceur croit sa place libre.
+func memoryRequest(amount string) map[string]any {
+	return map[string]any{"requests": map[string]any{"memory": amount}}
+}

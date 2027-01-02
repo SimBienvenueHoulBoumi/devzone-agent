@@ -149,17 +149,22 @@ var catalog = []Module{
 		Namespace: "traefik", MemoryBytes: 256 * mi,
 		// Pourquoi : le chart nomme sinon sa classe d'après la release (devzone-traefik), que les Ingress des
 		// modules, en classe traefik, ne désignent pas.
-		Values: map[string]any{"ingressClass": map[string]any{"enabled": true, "isDefaultClass": true, "name": IngressClass}},
+		Values: map[string]any{"ingressClass": map[string]any{"enabled": true, "isDefaultClass": true, "name": IngressClass}, "resources": memoryRequest("128Mi")},
 		values: traefikValues,
 	},
 	{
 		Name: "cert-manager", Platform: true, RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: pinned("cert-manager"),
 		Namespace: "cert-manager", MemoryBytes: 512 * mi,
-		Values: map[string]any{"crds": map[string]any{"enabled": true}},
+		Values: map[string]any{
+			"crds": map[string]any{"enabled": true}, "resources": memoryRequest("64Mi"),
+			"cainjector": map[string]any{"resources": memoryRequest("64Mi")},
+			"webhook":    map[string]any{"resources": memoryRequest("32Mi")},
+		},
 	},
 	{
 		Name: "cloudnative-pg", Platform: true, RepoURL: "https://cloudnative-pg.github.io/charts", Chart: "cloudnative-pg", Version: pinned("cloudnative-pg"),
 		Namespace: "cnpg-system", MemoryBytes: 256 * mi,
+		Values: map[string]any{"resources": memoryRequest("96Mi")},
 	},
 	{
 		Name: "kyverno", Platform: true, RepoURL: "https://kyverno.github.io/kyverno/", Chart: "kyverno", Version: pinned("kyverno"),
