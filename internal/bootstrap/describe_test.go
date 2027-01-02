@@ -53,10 +53,11 @@ func TestDescriptionsRefuseAGap(t *testing.T) {
 	}
 }
 
-// The console counts once the services that sleep in turn: each one must say so.
+// The console counts once the services that sleep in turn: each one must say so. Those that only a person puts to sleep
+// count in full.
 func TestTheCatalogTellsWhichServicesSleep(t *testing.T) {
 	for _, d := range descriptions {
-		if want := standbyWorkloads[d.Name][1] != ""; d.CanSleep != want {
+		if want := sleepsAlone(d.Name); d.CanSleep != want {
 			t.Errorf("%s: canSleep = %t, want %t", d.Name, d.CanSleep, want)
 		}
 	}

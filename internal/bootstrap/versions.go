@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"maps"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 )
@@ -39,6 +40,7 @@ type Hold struct {
 type App struct {
 	Image  string            `json:"image"`
 	Tag    string            `json:"tag"`
+	Watch  string            `json:"watch"`
 	Fixed  string            `json:"fixed"`
 	Notes  string            `json:"notes"`
 	Charts map[string]string `json:"charts"`
@@ -110,6 +112,15 @@ func LocalVersion(tool string) string {
 		panic("versions.yaml: no version for local tool " + tool)
 	}
 	return v
+}
+
+// splitImage sépare le dépôt d'une image et son étiquette ; vide sans étiquette.
+func splitImage(image string) (repository, tag string) {
+	i := strings.LastIndex(image, ":")
+	if i < 0 || strings.Contains(image[i:], "/") {
+		return image, ""
+	}
+	return image[:i], image[i+1:]
 }
 
 // PinnedImage renvoie l'image épinglée name de versions.yaml (images lancées hors des charts).

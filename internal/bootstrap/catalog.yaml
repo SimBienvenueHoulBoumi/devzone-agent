@@ -74,6 +74,48 @@ monitoring:
   offered: true
   secret: "monitoring/grafana-admin"
   roles: [{ key: "grafana-user", level: "use" }]
+postgresql:
+  title: { fr: "PostgreSQL", en: "PostgreSQL" }
+  about:
+    fr: "Base de données SQL pour vos applications."
+    en: "SQL database for your applications."
+  service: true
+  offered: true
+  secret: "postgresql/access"
+mysql:
+  title: { fr: "MySQL", en: "MySQL" }
+  about:
+    fr: "Base de données SQL pour vos applications."
+    en: "SQL database for your applications."
+  service: true
+  offered: true
+  secret: "mysql/access"
+mongodb:
+  title: { fr: "MongoDB", en: "MongoDB" }
+  about:
+    fr: "Base de documents pour vos applications."
+    en: "Document database for your applications."
+  service: true
+  offered: true
+  secret: "mongodb/access"
+rabbitmq:
+  title: { fr: "RabbitMQ", en: "RabbitMQ" }
+  about:
+    fr: "Files de messages entre vos applications."
+    en: "Message queues between your applications."
+  service: true
+  offered: true
+  secret: "rabbitmq/access"
+  roles: [{ key: "rabbitmq-user", level: "use" }]
+kafka:
+  title: { fr: "Kafka", en: "Kafka" }
+  about:
+    fr: "Flux d'événements entre vos applications, avec sa page web."
+    en: "Event streams between your applications, with their web page."
+  service: true
+  offered: true
+  secret: "kafka/access"
+  roles: [{ key: "kafka-user", level: "use" }]
 devzone-org-operator:
   title: { fr: "devzone-org-operator", en: "devzone-org-operator" }
   about:

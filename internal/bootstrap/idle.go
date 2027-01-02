@@ -128,7 +128,7 @@ func ParseSettings(params string) (Module, ServiceSettings, error) {
 	if err != nil {
 		return Module{}, ServiceSettings{}, err
 	}
-	if standbyWorkloads[m.Name][1] == "" {
+	if !sleepsAlone(m.Name) {
 		return Module{}, ServiceSettings{}, fmt.Errorf("%w: %q has no settings", ErrUnknownModule, m.Name)
 	}
 	if fields[1] == "idle=auto" && fields[2] == "economy=auto" {
@@ -334,6 +334,10 @@ func (in *Installer) watchStandby(ctx context.Context, logger *slog.Logger) (ope
 		in.mu.Lock()
 		delete(in.economized, module)
 		in.mu.Unlock()
+		if !sleepsAlone(module) {
+			errs = append(errs, in.closeDoor(ctx, module))
+			continue
+		}
 		ready, err := in.cluster.WorkloadReady(ctx, w[0], w[1])
 		if err != nil {
 			errs = append(errs, err)

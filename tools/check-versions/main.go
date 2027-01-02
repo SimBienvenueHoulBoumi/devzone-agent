@@ -1,5 +1,5 @@
-// check-versions compare versions.yaml aux versions publiées : étiquettes Docker Hub de GitLab et de Nexus,
-// dépôts des charts. Il écrit la liste des versions plus récentes (Markdown, en anglais comme les tickets), ou rien si
+// check-versions compare versions.yaml aux versions publiées : étiquettes Docker Hub des services, dépôts des
+// charts. Il écrit la liste des versions plus récentes (Markdown, en anglais comme les tickets), ou rien si
 // tout est à jour. Il ne change aucune version. Une source muette est une erreur : elle ne vaut pas « à jour ».
 //
 //	go run ./tools/check-versions
@@ -32,8 +32,8 @@ const (
 	maxBody = 100 << 20
 )
 
-// stableTag : une version X.Y.Z, puis la variante de l'image (« -ce.0 », « -ubi »).
-var stableTag = regexp.MustCompile(`^(\d+\.\d+\.\d+)(-.+)$`)
+// stableTag : une version X.Y.Z (X.Y pour PostgreSQL), puis la variante de l'image, s'il y en a une (« -ce.0 », « -ubi »).
+var stableTag = regexp.MustCompile(`^(\d+\.\d+(?:\.\d+)?)(-.+)?$`)
 
 // pin : version épinglée d'un chart, et le dépôt qui publie les suivantes.
 // hold, s'il est donné : première version à ne pas proposer.
@@ -50,7 +50,7 @@ func main() {
 
 func run(ctx context.Context, out io.Writer) error {
 	lines := []string{}
-	apps := bootstrap.Apps()
+	apps, holds := bootstrap.Apps(), bootstrap.Holds()
 	for _, name := range slices.Sorted(maps.Keys(apps)) {
 		app := apps[name]
 		pinned := stableTag.FindStringSubmatch(app.Tag)
@@ -58,15 +58,15 @@ func run(ctx context.Context, out io.Writer) error {
 			return fmt.Errorf("%s: unexpected pin %q", name, app.Tag)
 		}
 		variant := pinned[2]
-		body, err := get(ctx, fmt.Sprintf(tagsURL, app.Image, url.QueryEscape(variant)))
+		image := app.Image
+		if app.Watch != "" {
+			image, variant = app.Watch, ""
+		}
+		tags, err := publishedTags(ctx, image, pinned[1], variant)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		tags, err := imageVersions(body, variant)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		line, err := compare(name, pinned[1], "", tags)
+		line, err := compare(name, pinned[1], holds[name].From, tags)
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,6 @@ func run(ctx context.Context, out io.Writer) error {
 	}
 	repo, version := bootstrap.ArgoCDChart()
 	charts := []pin{{"argo-cd chart", repo, "argo-cd", version, ""}}
-	holds := bootstrap.Holds()
 	for _, m := range bootstrap.Catalog() {
 		if m.Chart != "" {
 			charts = append(charts, pin{m.Name + " chart", m.RepoURL, m.Chart, m.Version, holds[m.Name].From})
@@ -104,6 +103,25 @@ func run(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	return nil
+}
+
+// publishedTags lit les versions publiées d'une image sur Docker Hub, rangées par date. Une image sans variante n'y est
+// cherchée que dans sa version majeure : sinon les reconstructions des anciennes versions remplissent la page, et une
+// version majeure demande une conversion des données.
+func publishedTags(ctx context.Context, image, version, variant string) ([]string, error) {
+	if !strings.Contains(image, "/") {
+		image = "library/" + image
+	}
+	filter := variant
+	if filter == "" {
+		filter, _, _ = strings.Cut(version, ".")
+		filter += "."
+	}
+	body, err := get(ctx, fmt.Sprintf(tagsURL, image, url.QueryEscape(filter)))
+	if err != nil {
+		return nil, err
+	}
+	return imageVersions(body, variant)
 }
 
 // imageVersions lit, dans une page d'étiquettes de Docker Hub, les versions stables de cette variante de l'image.

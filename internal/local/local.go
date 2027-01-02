@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,8 @@ const (
 )
 
 // Services : services au choix de l'utilisateur, avec la mémoire à prévoir (Go).
-var Services = map[string]int{"gitlab": 5, "nexus": 3, "monitoring": 2}
+var Services = map[string]int{"gitlab": 5, "nexus": 3, "monitoring": 2,
+	"postgresql": 1, "mysql": 1, "mongodb": 1, "rabbitmq": 1, "kafka": 1}
 
 // baseMemoryGB : système du cluster, Argo CD, connexion et console.
 const baseMemoryGB = 6
@@ -205,7 +207,7 @@ func (p *Platform) Validate() error {
 	}
 	for _, m := range p.Modules {
 		if _, ok := Services[m]; !ok {
-			return fmt.Errorf("unknown service %q: choose among gitlab, nexus, monitoring", m)
+			return fmt.Errorf("unknown service %q: choose among %s", m, strings.Join(slices.Sorted(maps.Keys(Services)), ", "))
 		}
 	}
 	if p.MemoryGB != 0 && p.MemoryGB < baseMemoryGB {

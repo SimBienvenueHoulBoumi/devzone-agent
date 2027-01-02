@@ -103,10 +103,12 @@ type Cluster interface {
 	DeleteIngressRoute(ctx context.Context, namespace, name string) error
 	// IngressMiddlewares renvoie les middlewares Traefik d'un Ingress ; vide s'il est absent ou n'en a pas.
 	IngressMiddlewares(ctx context.Context, namespace, name string) (string, error)
-	// Volumes liste les volumes demandés dans le namespace, sauf celui des copies.
+	// Volumes liste les volumes demandés dans le namespace, celui des copies compris.
 	Volumes(ctx context.Context, namespace string) ([]Volume, error)
 	// JobState lit l'état d'un Job ; found est faux s'il est absent, message dit pourquoi il a échoué.
 	JobState(ctx context.Context, namespace, name string) (state JobState, found bool, err error)
+	// Database lit une base CloudNativePG : son image, et si elle tourne avec elle ; absente, ce n'est pas une erreur.
+	Database(ctx context.Context, namespace, name string) (image string, ready bool, err error)
 	// WorkloadImages liste les images des conteneurs d'un StatefulSet.
 	WorkloadImages(ctx context.Context, namespace, name string) ([]string, error)
 	// WorkloadReady indique si un StatefulSet tourne dans sa dernière version.
@@ -138,6 +140,8 @@ type Installer struct {
 
 	// upkeep : passage de KeepServices, qui remet des réglages en place sans rien installer de neuf.
 	upkeep bool
+	// emptied : services dont les volumes sont vidés, avant la suppression de leur namespace (KeepServices seul).
+	emptied map[string]bool
 	// newVersion : cet Installer applique la mise à jour demandée d'un service.
 	newVersion bool
 	// tried : versions essayées publiées en ligne ; sans révision, celles de cet agent.
@@ -232,7 +236,7 @@ func (in *Installer) Start(ctx context.Context, req Request) error {
 		return err
 	}
 	for _, m := range req.Modules {
-		if contains(pending, m.Name) {
+		if _, erasing := pending[m.Name]; erasing {
 			return ErrBusy
 		}
 	}

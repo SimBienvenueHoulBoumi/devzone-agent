@@ -30,12 +30,50 @@ const respectIgnored = "RespectIgnoreDifferences=true"
 // Pourquoi cette liste : la plateforme fonctionne sans eux ; les autres modules la portent.
 // Pourquoi pas les valeurs du chart : celui de Nexus fixe une réplique tant qu'il n'a pas de licence.
 var standbyWorkloads = map[string][2]string{
-	"gitlab": {gitlabNamespace, "devzone-gitlab"},
-	"nexus":  {nexusNamespace, nexusService},
+	"gitlab":     {gitlabNamespace, "devzone-gitlab"},
+	"nexus":      {nexusNamespace, nexusService},
+	"postgresql": {"postgresql", postgresqlCluster},
+	"mysql":      {"mysql", "devzone-mysql"},
+	"mongodb":    {"mongodb", "devzone-mongodb"},
+	"rabbitmq":   {"rabbitmq", "devzone-rabbitmq"},
+	"kafka":      {"kafka", "devzone-kafka"},
 }
 
-// serviceDatabases : base CloudNativePG d'un service, dans son namespace, arrêtée et relancée avec lui.
-var serviceDatabases = map[string]string{"gitlab": gitlabDatabase}
+// sleepsByHand : services que seul un administrateur endort et réveille, et pourquoi.
+var sleepsByHand = map[string]string{
+	"postgresql": noVisits, "mysql": noVisits, "mongodb": noVisits, "rabbitmq": noVisits, "kafka": noVisits,
+}
+
+// noVisits : l'activité se mesure aux visites web, et une application s'y connecte sans passer par Traefik.
+const noVisits = "ses connexions ne se voient pas : il s'endormirait pendant qu'une application s'en sert"
+
+// sleepsAlone : le service peut s'endormir de lui-même quand il ne sert pas.
+func sleepsAlone(module string) bool {
+	return standbyWorkloads[module][1] != "" && sleepsByHand[module] == ""
+}
+
+// serviceDatabases : base CloudNativePG d'un service, dans son namespace, arrêtée et relancée avec lui. Celle de
+// PostgreSQL est le service lui-même.
+var serviceDatabases = map[string]string{"gitlab": gitlabDatabase, "postgresql": postgresqlCluster}
+
+// isDatabase : la charge du service est une base CloudNativePG, pas un StatefulSet.
+func isDatabase(module string) bool {
+	return serviceDatabases[module] != "" && serviceDatabases[module] == standbyWorkloads[module][1]
+}
+
+// workload lit les images de la charge d'un service, et si elle tourne dans sa dernière version.
+func (in *Installer) workload(ctx context.Context, module string) (images []string, ready bool, err error) {
+	w := standbyWorkloads[module]
+	if isDatabase(module) {
+		image, ready, err := in.cluster.Database(ctx, w[0], w[1])
+		return []string{image}, ready, err
+	}
+	if images, err = in.cluster.WorkloadImages(ctx, w[0], w[1]); err != nil {
+		return nil, false, err
+	}
+	ready, err = in.cluster.WorkloadReady(ctx, w[0], w[1])
+	return images, ready, err
+}
 
 // ParseStandby lit « module=gitlab;state=asleep » (ou « state=awake »).
 func ParseStandby(params string) (Module, bool, error) {
@@ -111,6 +149,9 @@ func (in *Installer) setAsleep(ctx context.Context, m Module, asleep, onVisit bo
 // scale arrête (0) ou relance (1) la charge d'un module ; absente, il n'y a rien à faire.
 func (in *Installer) scale(ctx context.Context, module string, replicas int64) error {
 	w := standbyWorkloads[module]
+	if isDatabase(module) {
+		return in.cluster.HibernateDatabase(ctx, w[0], w[1], replicas == 0)
+	}
 	return in.cluster.ScaleStatefulSet(ctx, w[0], w[1], replicas)
 }
 
@@ -144,6 +185,10 @@ func standbyApplication(m Module, asleep, onVisit bool) *unstructured.Unstructur
 		annotations[wakesOnVisitAnnotation] = "true"
 	}
 	obj.SetAnnotations(annotations)
+	if isDatabase(m.Name) {
+		// L'arrêt est une annotation, qu'Argo CD ne connaît pas et laisse en place.
+		return obj
+	}
 	w := standbyWorkloads[m.Name]
 	obj.Object["spec"] = map[string]any{"ignoreDifferences": []any{map[string]any{
 		"group": "apps", "kind": "StatefulSet", "namespace": w[0], "name": w[1], "jsonPointers": []any{"/spec/replicas"},

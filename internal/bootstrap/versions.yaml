@@ -17,15 +17,23 @@ modules:
   nexus: "5.28.0"
   monitoring: "97.3.1"
   gitlab: "5.5.2"
+  # Même chart générique que GitLab.
+  postgresql: "5.5.2"
+  mysql: "5.5.2"
+  mongodb: "5.5.2"
+  rabbitmq: "5.5.2"
+  kafka: "5.5.2"
   # Tag du dépôt de l'opérateur, qui publie aussi son image sur ghcr.
   devzone-org-operator: "v0.4.2"
 # Versions laissées de côté : le contrôle quotidien (tools/check-versions) ne propose rien à partir de « from ».
 # À retirer dès que la raison tombe.
 hold:
   cert-manager: { from: "1.22.0", why: "1.22 supports Kubernetes 1.34 and later, devzone runs 1.33" }
+  mysql: { from: "10.0.0", why: "26.x is the innovation line, replaced every quarter; 9.7 is supported until 2034" }
 # Logiciels dont la version ne suit pas celle du chart. Tout ce qui change avec eux est ici, rien n'est écrit dans le code :
-#   image  : dépôt de l'image, sur Docker Hub ;
+#   image  : dépôt de l'image, sur Docker Hub ou sur ghcr.io ;
 #   tag    : étiquette installée ;
+#   watch  : image de Docker Hub qui annonce les versions, quand la nôtre n'y est pas ;
 #   fixed  : première version sans faille de sécurité publiée ; en dessous, la mise à jour est signalée comme telle ;
 #   notes  : page où l'éditeur annonce ses versions (contrôle quotidien, tools/check-versions) ;
 #   tried  : versions essayées avec cette plateforme, proposées à la mise à jour, tag comprise. from : plus ancienne
@@ -33,7 +41,7 @@ hold:
 #   charts : version livrée par un chart installé avant que l'étiquette soit épinglée ici.
 # revision : à augmenter à chaque changement de fixed ou de tried ; la liste est publiée en ligne, signée, et les agents
 # en place refusent une liste plus ancienne que la dernière qu'ils ont lue.
-revision: 2
+revision: 3
 apps:
   gitlab:
     image: "gitlab/gitlab-ce"
@@ -54,16 +62,56 @@ apps:
     notes: "https://help.sonatype.com/en/release-notes.html"
     charts:
       "5.28.0": "3.98.3"
+  # Bases et files de messages : image officielle de chaque éditeur ; celle de PostgreSQL est faite pour CloudNativePG.
+  # Pas de changement de version majeure ici : il demande une conversion des données.
+  postgresql:
+    image: "ghcr.io/cloudnative-pg/postgresql"
+    tag: "18.7-system-trixie"
+    watch: "postgres"
+    fixed: "18.7"
+    tried:
+      - { tag: "18.7-system-trixie", from: "18.0" }
+    notes: "https://www.postgresql.org/docs/release/"
+  mysql:
+    image: "mysql"
+    tag: "9.7.4"
+    fixed: "9.7.4"
+    tried:
+      - { tag: "9.7.4", from: "9.7.0" }
+    notes: "https://dev.mysql.com/doc/relnotes/mysql/9.7/en/"
+  mongodb:
+    image: "mongo"
+    tag: "9.0.9"
+    fixed: "9.0.9"
+    tried:
+      - { tag: "9.0.9", from: "9.0.0" }
+    notes: "https://www.mongodb.com/docs/manual/release-notes/"
+  rabbitmq:
+    image: "rabbitmq"
+    tag: "4.4.2-management"
+    fixed: "4.4.2"
+    tried:
+      - { tag: "4.4.2-management", from: "4.3.0" }
+    notes: "https://www.rabbitmq.com/release-information"
+  kafka:
+    image: "apache/kafka"
+    tag: "4.4.0"
+    fixed: "4.4.0"
+    tried:
+      - { tag: "4.4.0", from: "4.3.0" }
+    notes: "https://kafka.apache.org/downloads"
 # Images lancées hors des charts, épinglées pour le paquet hors ligne (devzonectl bundle create).
 images:
   # PostgreSQL des bases des modules, lancé par CloudNativePG (défaut de l'opérateur 1.31.0 du chart 0.30.0).
   postgresql: "ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie"
+  # Page web de Kafka (Kafbat UI, licence Apache 2.0), dans le pod de Kafka.
+  kafka-ui: "ghcr.io/kafbat/kafka-ui:v1.5.1"
   # Registre local du paquet hors ligne.
   zot: "ghcr.io/project-zot/zot:v2.1.24"
 # Images de la console publiées sur ghcr à chaque version (devzonectl console install).
 console:
-  sentinel: "v0.41.0"
-  sentinel-web: "v0.56.0"
+  sentinel: "v0.42.0"
+  sentinel-web: "v0.57.0"
 # Plateforme locale (devzonectl up) : mêmes versions que infra-ansible.
 local:
   kubernetes: "v1.33.1"
