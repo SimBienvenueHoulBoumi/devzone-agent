@@ -334,7 +334,7 @@ func (in *Installer) Update(ctx context.Context, m Module, to string) error {
 	if err != nil {
 		return err
 	}
-	if anyActive(updates) || contains(erasures, m.Name) {
+	if _, erasing := erasures[m.Name]; erasing || anyActive(updates) {
 		return ErrBusy
 	}
 	source, found, err := in.cluster.ApplicationSource(ctx, ApplicationName(m))
@@ -528,6 +528,7 @@ func (in *Installer) stopForUpdate(ctx context.Context, m Module, u serviceUpdat
 	if err != nil {
 		return u, err
 	}
+	volumes = slices.DeleteFunc(volumes, func(v Volume) bool { return v.Name == copyClaim })
 	if len(volumes) == 0 {
 		// Rien à copier : les métriques ne gardent pas de volume.
 		if !u.Back {
@@ -620,18 +621,27 @@ for v in /data/*; do
 done
 sync`
 
-// copyJob copie les volumes d'un service arrêté, ou les remet. Il tourne avec l'image du service, déjà dans le cluster et
-// dans le registre d'une installation hors ligne ; root, pour lire et rendre les fichiers à leurs propriétaires.
+// copyJob copie les volumes d'un service arrêté, ou les remet.
 func copyJob(m Module, name, image string, volumes []Volume, back bool) *unstructured.Unstructured {
 	script := copyScript
 	if back {
 		script = restoreScript
 	}
-	mounts := []any{map[string]any{"name": "copy", "mountPath": "/copy", "readOnly": back}}
-	claims := []any{map[string]any{"name": "copy", "persistentVolumeClaim": map[string]any{"claimName": copyClaim}}}
+	return volumeJob(m, name, image, script, volumes, true, !back)
+}
+
+// volumeJob lance script sur les volumes d'un service arrêté (/data/<volume>), avec celui des copies (/copy) si copies ;
+// keep : les volumes du service ne sont que lus. Il tourne avec l'image du service, déjà dans le cluster et dans le
+// registre d'une installation hors ligne ; root, pour lire et rendre les fichiers à leurs propriétaires.
+func volumeJob(m Module, name, image, script string, volumes []Volume, copies, keep bool) *unstructured.Unstructured {
+	var mounts, claims []any
+	if copies {
+		mounts = append(mounts, map[string]any{"name": "copy", "mountPath": "/copy", "readOnly": !keep})
+		claims = append(claims, map[string]any{"name": "copy", "persistentVolumeClaim": map[string]any{"claimName": copyClaim}})
+	}
 	for i, v := range volumes {
 		id := fmt.Sprintf("data-%d", i)
-		mounts = append(mounts, map[string]any{"name": id, "mountPath": "/data/" + v.Name, "readOnly": !back})
+		mounts = append(mounts, map[string]any{"name": id, "mountPath": "/data/" + v.Name, "readOnly": keep})
 		claims = append(claims, map[string]any{"name": id, "persistentVolumeClaim": map[string]any{"claimName": v.Name}})
 	}
 	labels := map[string]any{ManagedLabel: "true", copyLabel: m.Name}

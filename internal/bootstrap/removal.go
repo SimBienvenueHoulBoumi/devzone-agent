@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -74,7 +75,10 @@ func (in *Installer) Remove(ctx context.Context, m Module, erase bool) error {
 			return err
 		}
 		// Noté avant tout retrait : à partir d'ici l'effacement va à son terme, même si l'agent redémarre.
-		if err := in.saveErasures(ctx, append(pending, m.Name)); err != nil {
+		if pending[m.Name], err = in.serviceImage(ctx, m); err != nil {
+			return err
+		}
+		if err := in.saveErasures(ctx, pending); err != nil {
 			return err
 		}
 		select {
@@ -113,32 +117,44 @@ func (in *Installer) checkErasable(ctx context.Context, m Module) error {
 	return nil
 }
 
-// pendingErasures lit les effacements demandés et pas finis.
-func (in *Installer) pendingErasures(ctx context.Context) ([]string, error) {
+// serviceImage : image du service en place, déjà sur le nœud ; celle du catalogue s'il n'y a plus d'Application.
+func (in *Installer) serviceImage(ctx context.Context, m Module) (string, error) {
+	app, ok := versions.Apps[m.Name]
+	if !ok {
+		return "", nil
+	}
+	source, _, err := in.cluster.ApplicationSource(ctx, ApplicationName(m))
+	if err != nil {
+		return "", err
+	}
+	return Request{Registry: in.registry}.Image(app.Image + ":" + firstNonEmpty(serviceTag(m.Name, source), app.Tag)), nil
+}
+
+// pendingErasures lit les effacements demandés et pas finis, avec l'image qui videra les volumes de chacun.
+func (in *Installer) pendingErasures(ctx context.Context) (map[string]string, error) {
 	data, _, err := in.cluster.GetConfigMap(ctx, ArgoNamespace, eraseConfigMap)
 	if err != nil {
 		return nil, fmt.Errorf("pending erasures: %w", err)
 	}
-	var out []string
-	for name := range data {
+	out := map[string]string{}
+	for name, image := range data {
 		if erasable(name) {
-			out = append(out, name)
+			out[name] = image
 		}
 	}
-	slices.Sort(out)
 	return out, nil
 }
 
 // saveErasures remplace la liste des effacements en cours.
-func (in *Installer) saveErasures(ctx context.Context, modules []string) error {
+func (in *Installer) saveErasures(ctx context.Context, pending map[string]string) error {
 	data := map[string]any{}
-	for _, name := range modules {
-		data[name] = "pending"
+	for name, image := range pending {
+		data[name] = image
 	}
 	if err := in.cluster.Apply(ctx, agentConfigMap(eraseConfigMap, data)); err != nil {
 		return fmt.Errorf("pending erasures: %w", err)
 	}
-	in.setErasing(modules)
+	in.setErasing(slices.Collect(maps.Keys(pending)))
 	return nil
 }
 
@@ -164,19 +180,19 @@ func (in *Installer) finishErasures(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	in.setErasing(pending)
+	in.setErasing(slices.Collect(maps.Keys(pending)))
 	if len(pending) == 0 {
 		return nil
 	}
 	var errs []error
-	var left []string
-	for _, name := range pending {
-		done, err := in.eraseStep(ctx, name)
+	left := maps.Clone(pending)
+	for _, name := range slices.Sorted(maps.Keys(pending)) {
+		done, err := in.eraseStep(ctx, name, pending[name])
 		if err != nil {
 			errs = append(errs, fmt.Errorf("erase %s: %w", name, err))
 		}
-		if !done {
-			left = append(left, name)
+		if done {
+			delete(left, name)
 		}
 	}
 	if len(left) != len(pending) {
@@ -186,7 +202,7 @@ func (in *Installer) finishErasures(ctx context.Context) error {
 }
 
 // eraseStep fait un pas ; done : il n'y a plus rien à faire pour ce module.
-func (in *Installer) eraseStep(ctx context.Context, name string) (done bool, err error) {
+func (in *Installer) eraseStep(ctx context.Context, name, image string) (done bool, err error) {
 	m, _ := lookup(name)
 	if err := in.checkErasable(ctx, m); err != nil {
 		// Le namespace a reçu autre chose depuis la demande : rien n'est effacé.
@@ -199,5 +215,71 @@ func (in *Installer) eraseStep(ctx context.Context, name string) (done bool, err
 	if len(apps) > 0 {
 		return false, in.cluster.DeleteApplication(ctx, ApplicationName(m))
 	}
-	return in.cluster.DeleteNamespace(ctx, m.Namespace)
+	if !in.emptied[name] {
+		empty, err := in.emptyVolumes(ctx, m, image)
+		if !empty {
+			return false, err
+		}
+		if in.emptied == nil {
+			in.emptied = map[string]bool{}
+		}
+		// Retenu : le namespace en cours de suppression refuserait un nouveau Job.
+		in.emptied[name] = true
+		if err != nil {
+			// Un volume illisible ne doit pas bloquer l'effacement : le reste part, et la cause est journalisée.
+			_, gone := in.cluster.DeleteNamespace(ctx, m.Namespace)
+			return false, errors.Join(err, gone)
+		}
+	}
+	if done, err = in.cluster.DeleteNamespace(ctx, m.Namespace); done {
+		delete(in.emptied, name)
+	}
+	return done, err
 }
+
+// emptyVolumes vide les volumes d'un service retiré, copies comprises ; empty : il n'y a plus rien à attendre.
+// Pourquoi ne pas s'en remettre au stockage : celui de minikube oublie ses volumes quand la machine redémarre. Leurs
+// fichiers restaient sur le disque, et le service réinstallé les reprenait, avec un autre mot de passe.
+func (in *Installer) emptyVolumes(ctx context.Context, m Module, image string) (empty bool, err error) {
+	volumes, err := in.cluster.Volumes(ctx, m.Namespace)
+	if err != nil {
+		return false, err
+	}
+	if len(volumes) == 0 {
+		return true, nil
+	}
+	job, found, err := in.cluster.JobState(ctx, m.Namespace, eraseJob)
+	switch {
+	case err != nil:
+		return false, err
+	case found && job.Failed:
+		return true, fmt.Errorf("volumes not emptied: %s", firstNonEmpty(job.Message, "unknown reason"))
+	case found:
+		return job.Done, nil
+	}
+	if db, ok := serviceDatabases[m.Name]; ok {
+		if err := in.cluster.HibernateDatabase(ctx, m.Namespace, db, true); err != nil {
+			return false, err
+		}
+	}
+	if slices.ContainsFunc(volumes, func(v Volume) bool { return v.InUse }) {
+		return false, nil
+	}
+	if !strings.Contains(image, ":") {
+		// Demande notée par un agent plus ancien.
+		if image, err = in.serviceImage(ctx, m); err != nil || image == "" {
+			return err == nil, err
+		}
+	}
+	return false, in.cluster.Apply(ctx, volumeJob(m, eraseJob, image, eraseScript, volumes, false, false))
+}
+
+const (
+	// eraseJob : Job qui vide les volumes d'un service avant la suppression de son namespace.
+	eraseJob    = "devzone-erase"
+	eraseScript = `set -eu
+for v in /data/*; do
+  rm -rf "$v"/* "$v"/.[!.]* "$v"/..?*
+done
+sync`
+)

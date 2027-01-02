@@ -22,7 +22,7 @@ type JobState struct {
 	Message      string
 }
 
-// Volumes liste les PersistentVolumeClaims du namespace, sauf celui des copies.
+// Volumes liste les PersistentVolumeClaims du namespace.
 func (k *Kube) Volumes(ctx context.Context, namespace string) ([]Volume, error) {
 	claims, err := k.dyn.Resource(claimResource).Namespace(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -47,9 +47,6 @@ func (k *Kube) Volumes(ctx context.Context, namespace string) ([]Volume, error) 
 	}
 	var out []Volume
 	for _, c := range claims.Items {
-		if c.GetName() == copyClaim {
-			continue
-		}
 		size, _, _ := unstructured.NestedString(c.Object, "spec", "resources", "requests", "storage")
 		q, err := resource.ParseQuantity(size)
 		if err != nil {
