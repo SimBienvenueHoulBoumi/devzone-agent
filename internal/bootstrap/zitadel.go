@@ -72,7 +72,7 @@ func zitadelPrepare(ctx context.Context, in *Installer, req Request) error {
 			"imageName":             req.Image(PinnedImage("postgresql")),
 			"instances":             int64(1),
 			"storage":               map[string]any{"size": "5Gi"},
-			"resources":             memoryBounds("512Mi", "1Gi"),
+			"resources":             memoryBounds("256Mi", "1Gi"),
 			"postgresql":            singleInstance(),
 			"priorityClassName":     PriorityPlatform,
 			"enableSuperuserAccess": true,
