@@ -24,3 +24,16 @@ func TestDatabasesKeepNoLogsForAReplica(t *testing.T) {
 		t.Errorf("wal_keep_size = %v", got)
 	}
 }
+
+// A component that asks for nothing is evicted first: these ones carry the way in to every service.
+func TestThePlatformAsksForTheMemoryItUses(t *testing.T) {
+	req := Request{Domain: "example.org", Issuer: IssuerSelfSigned}
+	for _, name := range []string{"traefik", "cert-manager", "cloudnative-pg", "sso", "zitadel"} {
+		m, _ := lookup(name)
+		resources, _ := ModuleValues(m, req)["resources"].(map[string]any)
+		requests, _ := resources["requests"].(map[string]any)
+		if requests["memory"] == nil {
+			t.Errorf("%s asks for no memory", name)
+		}
+	}
+}

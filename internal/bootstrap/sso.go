@@ -83,6 +83,7 @@ func ssoValuesWith(req Request, s ssoSetup) map[string]any {
 	}
 	values := map[string]any{
 		"fullnameOverride": "oauth2-proxy",
+		"resources":        memoryRequest("32Mi"),
 		"config":           map[string]any{"existingSecret": ssoSecret},
 		"extraArgs": map[string]any{
 			"provider":             "oidc",
