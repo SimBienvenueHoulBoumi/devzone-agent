@@ -241,7 +241,7 @@ func (in *Installer) keepService(ctx context.Context, m Module, req Request) ([]
 	if err != nil || !found {
 		return nil, err
 	}
-	if live["targetRevision"] != m.Version || !signsIn(live, req) {
+	if live["targetRevision"] != m.Version || (opensInBrowser(m.Name) && !signsIn(live, req)) {
 		return nil, nil
 	}
 	for _, name := range services[m.Name].dataSecrets {
@@ -294,6 +294,16 @@ func (in *Installer) keepService(ctx context.Context, m Module, req Request) ([]
 		return tracked.changes, err
 	}
 	return append(tracked.changes, "Application "+app.GetName()), nil
+}
+
+// opensInBrowser : le service a des rôles, donc une page derrière la connexion de la plateforme.
+func opensInBrowser(module string) bool {
+	for _, d := range descriptions {
+		if d.Name == module {
+			return len(d.Roles) > 0
+		}
+	}
+	return false
 }
 
 // signsIn : le service en place se connecte par la plateforme. Installé avec sa seule connexion locale, il n'a rien à garder.

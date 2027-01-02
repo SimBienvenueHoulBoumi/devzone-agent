@@ -77,6 +77,13 @@ func (r *recorder) WorkloadImages(context.Context, string, string) ([]string, er
 	return r.images, nil
 }
 
+func (r *recorder) Database(context.Context, string, string) (string, bool, error) {
+	if len(r.images) == 0 {
+		return "", !r.notRunning, nil
+	}
+	return r.images[0], !r.notRunning, nil
+}
+
 func (r *recorder) WorkloadReady(context.Context, string, string) (bool, error) {
 	return !r.notRunning, nil
 }

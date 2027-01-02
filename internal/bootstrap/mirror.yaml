@@ -54,6 +54,18 @@ harbor:
       image:
         repository: devzone.mirror.invalid/docker.io/goharbor/trivy-adapter-photon
   version: 1.20.0
+kafka:
+  values:
+    controllers:
+      kafka:
+        containers:
+          kafka:
+            image:
+              repository: devzone.mirror.invalid/docker.io/apache/kafka
+          page:
+            image:
+              repository: devzone.mirror.invalid/ghcr.io/kafbat/kafka-ui
+  version: 5.5.2
 kyverno:
   values:
     admissionController:
@@ -116,6 +128,15 @@ kyverno:
         registry: devzone.mirror.invalid/ghcr.io
         repository: kyverno/readiness-checker
   version: 3.10.0
+mongodb:
+  values:
+    controllers:
+      mongodb:
+        containers:
+          mongodb:
+            image:
+              repository: devzone.mirror.invalid/docker.io/library/mongo
+  version: 5.5.2
 monitoring:
   values:
     alertmanager:
@@ -210,6 +231,15 @@ monitoring:
           registry: devzone.mirror.invalid/quay.io
           repository: thanos/thanos
   version: 97.3.1
+mysql:
+  values:
+    controllers:
+      mysql:
+        containers:
+          mysql:
+            image:
+              repository: devzone.mirror.invalid/docker.io/library/mysql
+  version: 5.5.2
 nexus:
   values:
     bashImage:
@@ -223,6 +253,18 @@ nexus:
     jdkImage:
       repository: devzone.mirror.invalid/docker.io/library/eclipse-temurin
   version: 5.28.0
+postgresql:
+  values: {}
+  version: 5.5.2
+rabbitmq:
+  values:
+    controllers:
+      rabbitmq:
+        containers:
+          rabbitmq:
+            image:
+              repository: devzone.mirror.invalid/docker.io/library/rabbitmq
+  version: 5.5.2
 sso:
   values:
     image:

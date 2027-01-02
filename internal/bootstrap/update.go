@@ -54,8 +54,8 @@ var (
 	ErrNoVersion = errors.New("no version to move to")
 )
 
-// tagVersion : version du logiciel, en tête de l'étiquette de son image (19.6.4-ce.0, 3.99.3-ubi).
-var tagVersion = regexp.MustCompile(`^\d+\.\d+\.\d+`)
+// tagVersion : version du logiciel, en tête de l'étiquette de son image (19.6.4-ce.0, 18.7-system-trixie).
+var tagVersion = regexp.MustCompile(`^\d+\.\d+(\.\d+)?`)
 
 // savedVersion : version d'avant la dernière mise à jour, à laquelle revenir. Data : une copie des volumes existe.
 type savedVersion struct {
@@ -118,6 +118,9 @@ func ParseUpdate(params string) (m Module, to string, err error) {
 	if !erasable(m.Name) {
 		return Module{}, "", fmt.Errorf("%w: %q is updated with the base", ErrUnknownModule, m.Name)
 	}
+	if to != ToNew && to != ToPrevious && strings.Count(to, ".") != strings.Count(knownVersion(m.Name), ".") {
+		return Module{}, "", fmt.Errorf("params: %q is not a version of %s", to, m.Name)
+	}
 	return m, to, nil
 }
 
@@ -167,6 +170,11 @@ func imageTag(v any, repository string) string {
 				return tag
 			}
 		}
+	case string:
+		// Image d'un seul tenant (base CloudNativePG), tirée au besoin d'un autre registre.
+		if name, tag := splitImage(v); name == repository || strings.HasSuffix(name, "/"+repository) {
+			return tag
+		}
 	case []any:
 		for _, item := range v {
 			if tag := imageTag(item, repository); tag != "" {
@@ -194,7 +202,7 @@ func (t Tried) versionsOf(module string, source map[string]any) (current string,
 	return current, t.choices(module, current)
 }
 
-// older compare deux versions X.Y.Z ; faux si l'une n'est pas lisible.
+// older compare deux versions X.Y.Z, ou X.Y comme PostgreSQL ; faux si l'une n'est pas lisible.
 func older(a, b string) bool {
 	x, okX := numbers(a)
 	y, okY := numbers(b)
@@ -211,7 +219,7 @@ func numbers(version string) ([]int, bool) {
 		}
 		out[i] = n
 	}
-	return out, len(out) == 3
+	return out, len(out) == 3 || len(out) == 2
 }
 
 // keepsVersion : le service est en place dans une autre version, et sa mise à jour n'a pas été demandée.
@@ -486,8 +494,8 @@ func (in *Installer) updateStep(ctx context.Context, m Module, u serviceUpdate) 
 		return u, nil
 	case StepStarting:
 		ready, err := in.cluster.ApplicationReady(ctx, ApplicationName(m))
-		if w := standbyWorkloads[m.Name]; err == nil && ready && w[1] != "" {
-			ready, err = in.cluster.WorkloadReady(ctx, w[0], w[1])
+		if err == nil && ready && standbyWorkloads[m.Name][1] != "" {
+			_, ready, err = in.workload(ctx, m.Name)
 		}
 		if err != nil || !ready {
 			return u, err
@@ -504,11 +512,10 @@ func (in *Installer) updateStep(ctx context.Context, m Module, u serviceUpdate) 
 
 // placed indique si la charge arrêtée porte déjà l'image de cette version.
 func (in *Installer) placed(ctx context.Context, m Module, version string) (bool, error) {
-	w := standbyWorkloads[m.Name]
-	if w[1] == "" {
+	if standbyWorkloads[m.Name][1] == "" {
 		return true, nil
 	}
-	images, err := in.cluster.WorkloadImages(ctx, w[0], w[1])
+	images, _, err := in.workload(ctx, m.Name)
 	return slices.ContainsFunc(images, func(image string) bool {
 		_, tag, found := strings.Cut(image, appImage(m.Name)+":")
 		return found && cleanVersion(tag) == version
@@ -541,11 +548,10 @@ func (in *Installer) stopForUpdate(ctx context.Context, m Module, u serviceUpdat
 		u.Step = StepApplying
 		return u, nil
 	}
-	w := standbyWorkloads[m.Name]
-	if w[1] == "" {
+	if standbyWorkloads[m.Name][1] == "" {
 		return in.giveUp(ctx, m, u, "this service holds volumes that cannot be copied"), nil
 	}
-	images, err := in.cluster.WorkloadImages(ctx, w[0], w[1])
+	images, _, err := in.workload(ctx, m.Name)
 	if err != nil {
 		return u, err
 	}

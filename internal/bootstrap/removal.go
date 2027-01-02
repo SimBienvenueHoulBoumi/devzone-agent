@@ -21,6 +21,11 @@ var services = map[string]struct{ dataSecrets []string }{
 	"gitlab":     {[]string{"gitlab-db-app", "gitlab-root"}},
 	"nexus":      {[]string{"nexus-root", nexusKeySecret}},
 	"monitoring": {[]string{"grafana-admin"}},
+	"postgresql": {[]string{accessSecret}},
+	"mysql":      {[]string{accessSecret}},
+	"mongodb":    {[]string{accessSecret}},
+	"rabbitmq":   {[]string{accessSecret}},
+	"kafka":      {[]string{accessSecret}},
 }
 
 // ErrNotErasable : les données de ce module ne peuvent pas être effacées par la console.

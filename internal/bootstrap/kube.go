@@ -737,7 +737,7 @@ func (r *Reporter) addUsage(st *ModuleStatus) {
 	}
 	s, memory, idleSince := r.installer.standbyState(st.Name, m.Namespace)
 	st.Memory = memory
-	if !st.CanSleep {
+	if !sleepsAlone(st.Name) {
 		return
 	}
 	seconds := int64(s.Idle / time.Second)

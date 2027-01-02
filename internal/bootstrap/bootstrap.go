@@ -107,6 +107,8 @@ type Cluster interface {
 	Volumes(ctx context.Context, namespace string) ([]Volume, error)
 	// JobState lit l'état d'un Job ; found est faux s'il est absent, message dit pourquoi il a échoué.
 	JobState(ctx context.Context, namespace, name string) (state JobState, found bool, err error)
+	// Database lit une base CloudNativePG : son image, et si elle tourne avec elle ; absente, ce n'est pas une erreur.
+	Database(ctx context.Context, namespace, name string) (image string, ready bool, err error)
 	// WorkloadImages liste les images des conteneurs d'un StatefulSet.
 	WorkloadImages(ctx context.Context, namespace, name string) ([]string, error)
 	// WorkloadReady indique si un StatefulSet tourne dans sa dernière version.

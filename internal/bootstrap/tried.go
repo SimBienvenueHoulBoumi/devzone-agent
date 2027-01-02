@@ -34,8 +34,8 @@ type TriedVersion struct {
 // maxTried borne les versions d'un service, et donc celles proposées (la console refuse une liste plus longue).
 const maxTried = 16
 
-// triedTag : X.Y.Z puis la variante de l'image. Pourquoi strict : l'étiquette entre dans les valeurs du chart.
-var triedTag = regexp.MustCompile(`^\d+\.\d+\.\d+(-[a-z0-9.]{1,32})?$`)
+// triedTag : X.Y.Z, ou X.Y, puis la variante de l'image. Pourquoi strict : l'étiquette entre dans les valeurs du chart.
+var triedTag = regexp.MustCompile(`^\d+\.\d+(\.\d+)?(-[a-z0-9][a-z0-9.-]{0,31})?$`)
 
 // BuiltinTried : liste livrée avec cet agent.
 func BuiltinTried() Tried {
