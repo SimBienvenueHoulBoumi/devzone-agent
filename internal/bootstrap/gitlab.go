@@ -94,9 +94,10 @@ func gitlabPrepare(ctx context.Context, in *Installer, req Request) error {
 		"metadata":   map[string]any{"name": gitlabDatabase, "namespace": ns},
 		"spec": map[string]any{
 			// Image épinglée (versions.yaml) : connue du paquet hors ligne, réécrite vers son registre local.
-			"imageName": req.Image(PinnedImage("postgresql")),
-			"instances": int64(1),
-			"storage":   map[string]any{"size": "10Gi"},
+			"imageName":  req.Image(PinnedImage("postgresql")),
+			"instances":  int64(1),
+			"storage":    map[string]any{"size": "10Gi"},
+			"postgresql": singleInstance(),
 			"bootstrap": map[string]any{"initdb": map[string]any{
 				"database": "gitlabhq_production",
 				"owner":    gitlabDBUser,
